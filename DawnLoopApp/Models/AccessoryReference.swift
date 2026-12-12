@@ -6,6 +6,7 @@ import HomeKit
 enum AccessoryCapability: String, Codable, Sendable, CaseIterable {
     case brightnessOnly = "brightness_only"
     case tunableWhite = "tunable_white"
+    case rgbOnly = "rgb_only"
     case fullColor = "full_color"
     case unsupported = "unsupported"
     
@@ -15,7 +16,7 @@ enum AccessoryCapability: String, Codable, Sendable, CaseIterable {
             return "Brightness"
         case .tunableWhite:
             return "Brightness + Warmth"
-        case .fullColor:
+        case .rgbOnly, .fullColor:
             return "Brightness + Color"
         case .unsupported:
             return "Not Supported"
@@ -24,7 +25,7 @@ enum AccessoryCapability: String, Codable, Sendable, CaseIterable {
     
     var supportsBrightness: Bool {
         switch self {
-        case .brightnessOnly, .tunableWhite, .fullColor:
+        case .brightnessOnly, .tunableWhite, .rgbOnly, .fullColor:
             return true
         case .unsupported:
             return false
@@ -35,14 +36,14 @@ enum AccessoryCapability: String, Codable, Sendable, CaseIterable {
         switch self {
         case .tunableWhite, .fullColor:
             return true
-        case .brightnessOnly, .unsupported:
+        case .brightnessOnly, .rgbOnly, .unsupported:
             return false
         }
     }
     
     var supportsHueSaturation: Bool {
         switch self {
-        case .fullColor:
+        case .rgbOnly, .fullColor:
             return true
         case .brightnessOnly, .tunableWhite, .unsupported:
             return false
@@ -233,7 +234,7 @@ enum AccessoryCapabilityDetector {
         
         // Determine capability based on available characteristics
         if hasBrightness && hasHue && hasSaturation {
-            return .fullColor
+            return hasColorTemp ? .fullColor : .rgbOnly
         } else if hasBrightness && hasColorTemp {
             return .tunableWhite
         } else if hasBrightness {

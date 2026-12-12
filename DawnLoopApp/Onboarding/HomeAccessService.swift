@@ -113,7 +113,7 @@ final class HomeAccessState {
             // Any home with compatible lights makes the setup viable - gating on the
             // arbitrary first home would hard-block multi-home users whose lights
             // live in another home before they ever get to choose one.
-            for home in homes {
+            for home in homes where home.homeHubState == .connected {
                 let accessories = await adapter.fetchCompatibleAccessories(in: home.id)
                 if !accessories.isEmpty {
                     readiness = .ready(home: home, accessories: accessories)
@@ -132,7 +132,7 @@ final class HomeAccessState {
     
     /// Retries the readiness check (for use after user fixes an issue)
     func retry() async {
-        await checkReadiness()
+        await startHomeAccessFlow()
     }
     private func hasHomeHub(homes: [HomeSnapshot]) -> Bool {
         homes.contains { $0.homeHubState == .connected }

@@ -3,6 +3,8 @@ import SwiftUI
 struct OnboardingView: View {
     @Environment(AppEnvironment.self) private var environment
     
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Group {
             if environment.onboardingState.showingHomeAccessFlow {
@@ -12,61 +14,68 @@ struct OnboardingView: View {
             }
         }
     }
-    
+
     private var onboardingContent: some View {
-        VStack(spacing: 0) {
-            // Progress indicator
-            ProgressIndicator(
-                currentStep: environment.onboardingState.currentScreen.rawValue + 1,
-                totalSteps: OnboardingScreen.allCases.count
-            )
-            .padding(.top, Theme.Spacing.xLarge)
-            .padding(.horizontal, Theme.Spacing.large)
-            
-            // Screen content
+        let current = environment.onboardingState.currentScreen
+        return VStack(spacing: 12) {
+            HStack {
+                Button("Back", systemImage: "chevron.left", action: goToPreviousScreen)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .opacity(current == .welcome ? 0 : 1)
+                    .disabled(current == .welcome)
+                Spacer()
+                HStack(spacing: 6) {
+                    ForEach(OnboardingScreen.allCases, id: \.self) { screen in
+                        Capsule()
+                            .fill(Color.primary.opacity(screen == current ? 1 : 0.35))
+                            .frame(width: screen == current ? 24 : 7, height: 7)
+                    }
+                }
+                .accessibilityElement()
+                .accessibilityLabel("Page \(current.rawValue + 1) of \(OnboardingScreen.allCases.count)")
+                Spacer()
+                Color.clear.frame(width: 44, height: 44)
+            }
+            .padding(.horizontal, 22)
             TabView(selection: currentScreenBinding) {
                 ForEach(OnboardingScreen.allCases, id: \.self) { screen in
-                    OnboardingScreenView(screen: screen)
-                        .tag(screen)
+                    OnboardingScreenView(screen: screen).tag(screen)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .animation(.easeInOut(duration: 0.3), value: environment.onboardingState.currentScreen)
-            
-            // Bottom action area
-            VStack(spacing: Theme.Spacing.medium) {
-                PrimaryButton(
-                    title: environment.onboardingState.currentScreen.primaryAction,
-                    action: advanceToNextScreen
-                )
-                
-                if environment.onboardingState.currentScreen != .welcome {
-                    Button("Back") {
-                        goToPreviousScreen()
-                    }
-                    .font(Theme.Typography.callout)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                }
-            }
-            .padding(.horizontal, Theme.Spacing.large)
-            .padding(.bottom, Theme.Spacing.xxLarge)
-            .padding(.top, Theme.Spacing.large)
+            PrimaryButton(title: current.primaryAction, action: advanceToNextScreen)
+                .frame(maxWidth: 550)
+                .padding(.horizontal, 28)
+                .padding(.bottom, 22)
         }
-        .background(Theme.Gradients.appBackground.ignoresSafeArea())
+        .background {
+            MorningSky()
+                .scaleEffect(reduceMotion ? 1 : 1 + CGFloat(current.rawValue) * 0.05)
+                .overlay {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.52),
+                        .init(color: Theme.Colors.canvas.opacity(0.8), location: 0.74),
+                        .init(color: Theme.Colors.canvas, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .ignoresSafeArea()
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: current)
     }
-    
+
     private var currentScreenBinding: Binding<OnboardingScreen> {
         Binding(
             get: { environment.onboardingState.currentScreen },
             set: { environment.onboardingState.currentScreen = $0 }
         )
     }
-    
+
     private func advanceToNextScreen() {
         let currentIndex = environment.onboardingState.currentScreen.rawValue
-        
+
         if currentIndex < OnboardingScreen.allCases.count - 1 {
-            withAnimation(.easeInOut(duration: 0.3)) {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
                 environment.onboardingState.currentScreen = OnboardingScreen.allCases[currentIndex + 1]
             }
         } else {
@@ -74,12 +83,12 @@ struct OnboardingView: View {
             environment.onboardingState.startHomeAccessFlow()
         }
     }
-    
+
     private func goToPreviousScreen() {
         let currentIndex = environment.onboardingState.currentScreen.rawValue
-        
+
         if currentIndex > 0 {
-            withAnimation(.easeInOut(duration: 0.3)) {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
                 environment.onboardingState.currentScreen = OnboardingScreen.allCases[currentIndex - 1]
             }
         }
@@ -90,78 +99,57 @@ struct OnboardingView: View {
 
 struct OnboardingScreenView: View {
     let screen: OnboardingScreen
-    
+
     var body: some View {
-        VStack(spacing: Theme.Spacing.xxxLarge) {
-            Spacer()
-
-            // Sunrise hero: soft sun glow with a warm gradient disc
-            ZStack {
-                Circle()
-                    .fill(Theme.Gradients.sunGlow)
-                    .frame(width: 280, height: 280)
-
-                Circle()
-                    .fill(Theme.Gradients.warmGlow)
-                    .frame(width: 120, height: 120)
-                    .shadow(
-                        color: Theme.Colors.sunriseOrange.opacity(0.45),
-                        radius: 24,
-                        x: 0,
-                        y: 12
-                    )
-
-                Image(systemName: screen.iconName)
-                    .font(.system(size: 50, weight: .medium))
-                    .foregroundStyle(.white)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(screen.title)
+                        .font(.system(.largeTitle, weight: .bold))
+                        .tracking(-0.9)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(screen.description)
+                        .font(.body)
+                        .lineSpacing(4)
+                        .foregroundStyle(.primary.opacity(0.84))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .shadow(color: Theme.Colors.canvas.opacity(0.75), radius: 6)
+                .padding(.horizontal, 30)
+                .padding(.bottom, 18)
+                .frame(maxWidth: 600, minHeight: geometry.size.height, alignment: .bottomLeading)
+                .frame(maxWidth: .infinity)
             }
-            .frame(height: 280)
-
-            // Text content
-            VStack(spacing: Theme.Spacing.medium) {
-                Text(screen.title)
-                    .font(Theme.Typography.title1)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-                    .multilineTextAlignment(.center)
-                
-                Text(screen.description)
-                    .font(Theme.Typography.body)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, Theme.Spacing.xLarge)
-            
-            Spacer()
-            Spacer()
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 }
 
-// MARK: - Progress Indicator
+struct SetupHeader: View {
+    let title: String
+    let detail: String
 
-struct ProgressIndicator: View {
-    let currentStep: Int
-    let totalSteps: Int
-    
     var body: some View {
-        HStack(spacing: Theme.Spacing.small) {
-            ForEach(0..<totalSteps, id: \.self) { index in
-                Capsule()
-                    .fill(
-                        index < currentStep
-                            ? AnyShapeStyle(Theme.Gradients.warmGlow)
-                            : AnyShapeStyle(Theme.Colors.hairline)
-                    )
-                    .frame(width: index < currentStep ? 24 : 8, height: 8)
-                    .animation(.easeInOut(duration: 0.3), value: currentStep)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.largeTitle.bold())
+                .tracking(-0.9)
+                .accessibilityAddTraits(.isHeader)
+            Text(detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.top, 144)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            MorningSky()
+                .padding(.horizontal, -28)
+                .padding(.top, -200)
+                .padding(.bottom, 55)
         }
     }
 }
-
-// MARK: - Primary Button
 
 struct PrimaryButton: View {
     let title: String
@@ -170,18 +158,10 @@ struct PrimaryButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(Theme.Typography.headline)
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 56)
-                .background(Theme.Gradients.primaryButton)
-                .clipShape(Capsule())
-                .shadow(
-                    color: Theme.Colors.dawnPurple.opacity(0.30),
-                    radius: 12,
-                    x: 0,
-                    y: 6
-                )
+                .font(.headline)
+                .foregroundStyle(Theme.Colors.ink)
+                .frame(maxWidth: .infinity, minHeight: 56)
+                .background(Theme.Gradients.warmGlow, in: Capsule())
         }
         .buttonStyle(PressableButtonStyle())
     }

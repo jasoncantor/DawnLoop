@@ -57,8 +57,10 @@ struct HomeViewModel: Identifiable, Equatable, Sendable {
     let isActive: Bool
     let roomCount: Int
     let accessoryCount: Int
+    let hasConnectedHub: Bool
     
-    init(id: String, homeKitIdentifier: String, name: String, isActive: Bool, roomCount: Int, accessoryCount: Int) {
+    init(id: String, homeKitIdentifier: String, name: String, isActive: Bool, roomCount: Int, accessoryCount: Int, hasConnectedHub: Bool = true) {
+        self.hasConnectedHub = hasConnectedHub
         self.id = id
         self.homeKitIdentifier = homeKitIdentifier
         self.name = name
@@ -68,6 +70,7 @@ struct HomeViewModel: Identifiable, Equatable, Sendable {
     }
     
     init(from home: HMHome, isActive: Bool = false) {
+        self.hasConnectedHub = home.homeHubState == .connected
         self.id = home.uniqueIdentifier.uuidString
         self.homeKitIdentifier = home.uniqueIdentifier.uuidString
         self.name = home.name
@@ -77,6 +80,7 @@ struct HomeViewModel: Identifiable, Equatable, Sendable {
     }
     
     init(from reference: HomeReference) {
+        self.hasConnectedHub = false
         self.id = reference.homeKitIdentifier
         self.homeKitIdentifier = reference.homeKitIdentifier
         self.name = reference.name

@@ -9,109 +9,61 @@ struct AccessoryDiscoveryView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var selectedCount = 0
-    
+    @State private var isUpdating = false
+
     var body: some View {
-        VStack(spacing: 0) {
-            // Header
-            VStack(spacing: Theme.Spacing.medium) {
-                Text("Select Your Lights")
-                    .font(Theme.Typography.title2)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-                
-                Text("Choose which lights to include in your Light Alarm")
-                    .font(Theme.Typography.body)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, Theme.Spacing.large)
-            }
-            .padding(.top, Theme.Spacing.xxLarge)
-            
-            // Content
-            if isLoading {
-                Spacer()
-                ProgressView()
-                    .scaleEffect(1.2)
-                Spacer()
-            } else if let error = errorMessage {
-                Spacer()
-                EmptyStateView(
-                    icon: "exclamationmark.triangle",
-                    title: "Discovery Error",
-                    message: error,
-                    actionTitle: "Try Again",
-                    action: { Task { await loadAccessories() } }
-                )
-                Spacer()
-            } else if roomGroups.isEmpty {
-                Spacer()
-                EmptyStateView(
-                    icon: "lightbulb.slash",
-                    title: "No Compatible Lights",
-                    message: "No lights with brightness control were found in this home. Add compatible lights to Apple Home and try again.",
-                    actionTitle: "Check Again",
-                    action: { Task { await loadAccessories() } }
-                )
-                Spacer()
-            } else {
-                // Accessory list grouped by room
-                ScrollView {
-                    VStack(spacing: Theme.Spacing.xLarge) {
-                        ForEach(roomGroups) { group in
-                            RoomSection(group: group) { accessoryId in
-                                Task {
-                                    await toggleAccessory(accessoryId)
-                                }
-                            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                SetupHeader(title: "Select Your Lights", detail: "Choose default lights for new alarms. You can change them for each alarm.")
+                if isLoading {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if let errorMessage {
+                    Text(errorMessage)
+                    Button("Try Again") { Task { await loadAccessories() } }
+                } else if roomGroups.isEmpty {
+                    Text("No Compatible Lights").font(Theme.Typography.headline)
+                    Text("No lights with brightness control were found in this home.")
+                    Button("Check Again") { Task { await loadAccessories() } }
+                } else {
+                    ForEach(roomGroups) { group in
+                        RoomSection(group: group) { id in
+                            Task { await toggleAccessory(id) }
                         }
                     }
-                    .padding(.horizontal, Theme.Spacing.large)
-                    .padding(.vertical, Theme.Spacing.large)
                 }
             }
-            
-            // Bottom action bar
-            if !isLoading && !roomGroups.isEmpty {
-                VStack(spacing: Theme.Spacing.medium) {
-                    Text("\(selectedCount) light\(selectedCount == 1 ? "" : "s") selected")
-                        .font(Theme.Typography.callout)
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                    
-                    PrimaryButton(
-                        title: selectedCount > 0 ? "Continue" : "Skip for Now",
-                        action: {
-                            environment.onboardingState.completeOnboarding()
-                        }
-                    )
-                    
-                    Button("Switch Home") {
-                        Task {
-                            await environment.homeSelectionService.clearActiveHome()
-                            environment.onboardingState.moveToHomeSelection()
-                        }
+            .padding(22)
+            .frame(maxWidth: 600)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 12) {
+                HStack {
+                    Button("Switch Home") { environment.onboardingState.moveToHomeSelection() }
+                    Spacer()
+                    Text("\(selectedCount) \(selectedCount == 1 ? "light" : "lights") selected")
+                        .foregroundStyle(.secondary)
+                }
+                .font(Theme.Typography.callout)
+                .frame(minHeight: 36)
+                if !roomGroups.isEmpty && errorMessage == nil {
+                    PrimaryButton(title: selectedCount > 0 ? "Continue" : "Skip for Now") {
+                        environment.onboardingState.completeOnboarding()
                     }
-                    .font(Theme.Typography.callout)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                }
-                .padding(.horizontal, Theme.Spacing.large)
-                .padding(.bottom, Theme.Spacing.xxLarge)
-                .padding(.top, Theme.Spacing.large)
-                .background(
-                    .regularMaterial,
-                    ignoresSafeAreaEdges: .bottom
-                )
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Theme.Colors.hairline)
-                        .frame(height: 1)
                 }
             }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 600)
+            .frame(maxWidth: .infinity)
+            .background(Theme.Colors.canvas.opacity(0.96))
         }
-        .background(Theme.Gradients.appBackground.ignoresSafeArea())
-        .task {
-            await loadAccessories()
-        }
+        .background(Theme.Colors.canvas.ignoresSafeArea())
+        .tint(Theme.Colors.primary)
+        .disabled(isUpdating)
+        .task { await loadAccessories() }
     }
-    
+
     private func loadAccessories() async {
         isLoading = true
         errorMessage = nil
@@ -145,13 +97,19 @@ struct AccessoryDiscoveryView: View {
     }
     
     private func toggleAccessory(_ accessoryId: String) async {
-        await environment.accessoryDiscoveryService.toggleAccessorySelection(accessoryId)
+        guard !isUpdating else { return }
+        isUpdating = true
+        defer { isUpdating = false }
+        guard let selected = await environment.accessoryDiscoveryService.toggleAccessorySelection(accessoryId) else {
+            errorMessage = "Couldn’t save your lights. Reload this home and try again."
+            return
+        }
         
         // Update local state to reflect change
         for groupIndex in roomGroups.indices {
             for accessoryIndex in roomGroups[groupIndex].accessories.indices {
                 if roomGroups[groupIndex].accessories[accessoryIndex].homeKitIdentifier == accessoryId {
-                    roomGroups[groupIndex].accessories[accessoryIndex].isSelected.toggle()
+                    roomGroups[groupIndex].accessories[accessoryIndex].isSelected = selected
                 }
             }
         }
@@ -191,7 +149,7 @@ struct RoomSection: View {
             // Accessories in room
             VStack(spacing: Theme.Spacing.small) {
                 ForEach(group.accessories) { accessory in
-                    AccessoryRow(accessory: accessory) {
+                    AccessoryRow(accessory: accessory, isSelected: accessory.isSelected) {
                         onToggle(accessory.homeKitIdentifier)
                     }
                 }
@@ -203,77 +161,47 @@ struct RoomSection: View {
 /// Row view for a single accessory
 struct AccessoryRow: View {
     let accessory: AccessoryViewModel
+    let isSelected: Bool
+    var showRoom = false
     let onToggle: () -> Void
     
     var body: some View {
         Button(action: onToggle) {
             HStack(spacing: Theme.Spacing.medium) {
-                // Selection indicator
-                ZStack {
-                    Circle()
-                        .stroke(accessory.isSelected ? Theme.Colors.sunriseOrange : Theme.Colors.textTertiary, lineWidth: 2)
-                        .frame(width: 24, height: 24)
-
-                    if accessory.isSelected {
-                        Circle()
-                            .fill(Theme.Colors.sunriseOrange)
-                            .frame(width: 16, height: 16)
-
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                }
-
-                // Accessory icon
                 Image(systemName: iconForCapability(accessory.capability))
-                    .font(.system(size: 20))
-                    .foregroundStyle(accessory.isSelected ? Theme.Colors.sunriseOrange : Theme.Colors.textSecondary)
-                    .frame(width: 32)
-                
-                // Accessory info
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(accessory.name)
-                        .font(Theme.Typography.body)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                    
-                    Text(accessory.capability.displayName)
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.Colors.textSecondary)
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Theme.Colors.highlight : .secondary)
+                    .frame(width: 44, height: 44)
+                    .background(Color.primary.opacity(0.06), in: Circle())
+                    .shadow(color: Theme.Colors.sunriseOrange.opacity(isSelected ? 0.6 : 0), radius: 9)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(accessory.name).font(.body.weight(.medium))
+                    Text(showRoom ? "\(accessory.roomName) · \(accessory.capability.displayName)" : accessory.capability.displayName)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-                
                 Spacer()
-                
-                // Reachability indicator
                 if !accessory.isReachable {
-                    Image(systemName: "wifi.slash")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.Colors.warning)
+                    Image(systemName: "wifi.slash").foregroundStyle(Theme.Colors.warning)
                 }
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Theme.Colors.highlight : .secondary)
+                    .contentTransition(.symbolEffect(.replace))
             }
-            .padding(Theme.Spacing.medium)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .fill(
-                        accessory.isSelected
-                            ? Theme.Colors.sunriseOrange.opacity(0.10)
-                            : Theme.Colors.elevatedSurface
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .stroke(
-                        accessory.isSelected ? Theme.Colors.sunriseOrange.opacity(0.30) : Theme.Colors.hairline,
-                        lineWidth: 1
-                    )
-            )
+            .padding(16)
+            .background {
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(isSelected ? Theme.Colors.sunriseOrange.opacity(0.13) : Theme.Colors.panel)
+            }
         }
         .buttonStyle(PressableButtonStyle())
+        .accessibilityValue(isSelected ? "Selected" : "Not selected")
     }
-    
+
     private func iconForCapability(_ capability: AccessoryCapability) -> String {
         switch capability {
-        case .fullColor:
+        case .rgbOnly, .fullColor:
             return "lightbulb.fill"
         case .tunableWhite:
             return "lightbulb.2.fill"

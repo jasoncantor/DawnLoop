@@ -56,16 +56,16 @@ enum SolarEventCalculator {
 
         let localMeanTime = hourAngle + rightAscension - (0.06571 * approximateTime) - 6.622
         let utcHours = (localMeanTime - lngHour).normalizedHours
-        let localHours = utcHours + (Double(calendar.timeZone.secondsFromGMT(for: date)) / 3600)
-
+        // UTC hours wrap at midnight. Pick the UTC instant on the requested
+        // local day, including sunsets west of UTC and sunrises east of UTC.
         let startOfDay = calendar.startOfDay(for: date)
-        let dayAdjustment = Int(floor(localHours / 24))
-        let secondsIntoDay = Int(round((localHours - Double(dayAdjustment * 24)) * 3600))
-
-        guard let adjustedDay = calendar.date(byAdding: .day, value: dayAdjustment, to: startOfDay) else {
-            return nil
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let event = utc.startOfDay(for: startOfDay).addingTimeInterval((utcHours * 3600).rounded())
+        if event < startOfDay {
+            return event.addingTimeInterval(86400)
         }
-        return calendar.date(byAdding: .second, value: secondsIntoDay, to: adjustedDay)
+        return event
     }
 }
 
@@ -397,7 +397,8 @@ final class WakeAlarmSchedule: @unchecked Sendable {
     ) -> Date? {
         let calendar = Calendar.current
 
-        let candidateDayOffsets = weekdaySchedule.isRepeating ? Array(0..<14) : [0, 1]
+        // A positive offset can move yesterday's sunset past midnight.
+        let candidateDayOffsets = weekdaySchedule.isRepeating ? -1..<14 : -1..<3
         for dayOffset in candidateDayOffsets {
             guard let checkDate = calendar.date(byAdding: .day, value: dayOffset, to: date) else {
                 continue

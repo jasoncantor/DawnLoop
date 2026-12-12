@@ -164,6 +164,23 @@ final class AutomationBindingService {
         }
     }
 
+    /// A one-time clock alarm may have been saved partway through the ramp.
+    /// Use the actual trigger times, including any steps that have since fired.
+    func scheduledClockSteps(for alarmID: UUID) async -> [WakeAlarmStep] {
+        let bindings = await bindingsForAlarm(alarmID)
+        return bindings.compactMap { binding in
+            guard binding.isValid, let time = binding.scheduledTime else { return nil }
+            return WakeAlarmStep(
+                id: binding.id,
+                timestamp: time,
+                brightness: binding.brightness,
+                colorTemperature: binding.colorTemperature,
+                hue: binding.hue,
+                saturation: binding.saturation
+            )
+        }
+    }
+
     /// Create or update bindings for an alarm based on a step plan
     func createBindings(
         for alarmId: UUID,

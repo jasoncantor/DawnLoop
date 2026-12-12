@@ -75,8 +75,10 @@ protocol HomeKitControllerProtocol: AnyObject {
     func ensureLoaded() async
     func homes() async -> [HomeSnapshot]
     func accessories(in homeIdentifier: String) async -> [AccessorySnapshot]
-    func actionSetExists(homeIdentifier: String, identifier: String?) async -> Bool
-    func triggerExists(homeIdentifier: String, identifier: String?) async -> Bool
+    func areSolarOneShotsDisabled(in homeIdentifier: String, triggerIDs: Set<String>) async -> Bool
+    func matchesAutomation(
+        in homeIdentifier: String, binding: AutomationBinding, expected: ExpectedAutomationBinding
+    ) async -> Bool
     func upsertActionSet(
         homeIdentifier: String,
         identifier: String?,
@@ -94,7 +96,7 @@ protocol HomeKitControllerProtocol: AnyObject {
     ) async throws -> HomeKitMutationResult
     func deleteActionSet(homeIdentifier: String, identifier: String) async throws
     func deleteTrigger(homeIdentifier: String, identifier: String) async throws
-    func removeObjects(prefixedBy prefix: String) async -> HomeKitNamespaceCleanupResult
+    func removeObjects(prefixedBy prefix: String) async throws -> HomeKitNamespaceCleanupResult
 }
 
 @MainActor
@@ -168,30 +170,48 @@ final class HomeKitController: NSObject, HomeKitControllerProtocol {
         }
     }
 
-    func actionSetExists(homeIdentifier: String, identifier: String?) async -> Bool {
-        guard let identifier else {
-            return false
-        }
-
+    func areSolarOneShotsDisabled(in homeIdentifier: String, triggerIDs: Set<String>) async -> Bool {
         await ensureLoaded()
-        guard let home = home(with: homeIdentifier) else {
+        guard authorizationStatus().contains(.authorized), let home = home(with: homeIdentifier) else {
             return false
         }
-
-        return home.actionSets.contains { $0.uniqueIdentifier.uuidString == identifier }
+        return !triggerIDs.isEmpty && triggerIDs.allSatisfy { id in
+            guard let trigger = existingTrigger(with: id, in: home) as? HMEventTrigger else { return false }
+            return trigger.executeOnce && !trigger.isEnabled && trigger.events.count == 1
+                && trigger.events.first is HMSignificantTimeEvent
+        }
     }
 
-    func triggerExists(homeIdentifier: String, identifier: String?) async -> Bool {
-        guard let identifier else {
-            return false
-        }
-
+    func matchesAutomation(
+        in homeIdentifier: String, binding: AutomationBinding, expected: ExpectedAutomationBinding
+    ) async -> Bool {
         await ensureLoaded()
-        guard let home = home(with: homeIdentifier) else {
+        guard let home = home(with: homeIdentifier),
+              let triggerID = binding.triggerIdentifier,
+              let trigger = existingTrigger(with: triggerID, in: home) as? HMEventTrigger,
+              trigger.isEnabled, trigger.predicate == nil,
+              trigger.executeOnce == !isRepeating(expected.triggerSchedule),
+              matchesEvent(trigger.events, desired: event(for: expected.triggerSchedule)),
+              matchesRecurrences(trigger.recurrences, desired: recurrences(for: expected.triggerSchedule)),
+              trigger.actionSets.count == 1, let scene = trigger.actionSets.first,
+              scene.uniqueIdentifier.uuidString == binding.actionSetIdentifier,
+              let actions = try? writeActions(for: expected.actionRequests, in: home)
+        else {
             return false
         }
+        return matchesActions(scene, desired: actions)
+    }
 
-        return home.triggers.contains { $0.uniqueIdentifier.uuidString == identifier }
+    private func matchesActions(_ scene: HMActionSet, desired: [HMAction]) -> Bool {
+        guard scene.actions.count == desired.count else { return false }
+        return desired.allSatisfy { action in
+            guard let write = action as? HMCharacteristicWriteAction<NSNumber> else { return false }
+            return scene.actions.contains { existing in
+                guard let current = existing as? HMCharacteristicWriteAction<NSNumber> else { return false }
+                return current.characteristic.uniqueIdentifier == write.characteristic.uniqueIdentifier
+                    && current.targetValue == write.targetValue
+            }
+        }
     }
 
     func upsertActionSet(
@@ -235,12 +255,26 @@ final class HomeKitController: NSObject, HomeKitControllerProtocol {
                 try await actionSet.updateName(name)
             }
 
-            for action in actionSet.actions {
-                try await actionSet.removeAction(action)
-            }
-
-            for action in actions {
-                try await actionSet.addAction(action)
+            if !matchesActions(actionSet, desired: actions) {
+                let previous = actionSet.actions
+                do {
+                    for action in previous {
+                        try await actionSet.removeAction(action)
+                    }
+                    for action in actions {
+                        try await actionSet.addAction(action)
+                    }
+                } catch {
+                    if !created {
+                        for action in actionSet.actions.subtracting(previous) {
+                            try? await actionSet.removeAction(action)
+                        }
+                        for action in previous.subtracting(actionSet.actions) {
+                            try? await actionSet.addAction(action)
+                        }
+                    }
+                    throw error
+                }
             }
         } catch {
             if created {
@@ -383,7 +417,7 @@ final class HomeKitController: NSObject, HomeKitControllerProtocol {
         try await home.removeTrigger(trigger)
     }
 
-    func removeObjects(prefixedBy prefix: String) async -> HomeKitNamespaceCleanupResult {
+    func removeObjects(prefixedBy prefix: String) async throws -> HomeKitNamespaceCleanupResult {
         await ensureLoaded()
 
         var removedTriggers = 0
@@ -393,22 +427,14 @@ final class HomeKitController: NSObject, HomeKitControllerProtocol {
             let triggers = home.triggers.filter { $0.name.hasPrefix(prefix) }
 
             for trigger in triggers {
-                do {
-                    try await home.removeTrigger(trigger)
-                    removedTriggers += 1
-                } catch {
-                    DawnLoopLogger.homeKit.error("Failed to remove trigger \(trigger.name): \(error.localizedDescription)")
-                }
+                try await home.removeTrigger(trigger)
+                removedTriggers += 1
             }
 
             let actionSets = home.actionSets.filter { $0.name.hasPrefix(prefix) }
             for actionSet in actionSets {
-                do {
-                    try await home.removeActionSet(actionSet)
-                    removedActionSets += 1
-                } catch {
-                    DawnLoopLogger.homeKit.error("Failed to remove action set \(actionSet.name): \(error.localizedDescription)")
-                }
+                try await home.removeActionSet(actionSet)
+                removedActionSets += 1
             }
         }
 
@@ -433,7 +459,7 @@ final class HomeKitController: NSObject, HomeKitControllerProtocol {
 
         for request in requests {
             guard let accessory = accessoriesByID[request.accessoryIdentifier] else {
-                continue
+                throw HomeKitControllerError.noWritableCharacteristics
             }
 
             // Scope writes to lightbulb services so a combo accessory (e.g. fan + light)
@@ -442,7 +468,7 @@ final class HomeKitController: NSObject, HomeKitControllerProtocol {
                 .filter({ $0.serviceType == HMServiceTypeLightbulb })
                 .flatMap(\.characteristics)
                 .first(where: { $0.characteristicType == request.characteristicType }) else {
-                continue
+                throw HomeKitControllerError.noWritableCharacteristics
             }
 
             actions.append(
@@ -761,18 +787,39 @@ final class MockHomeKitController: HomeKitControllerProtocol {
         storedAccessories[homeIdentifier] ?? []
     }
 
-    func actionSetExists(homeIdentifier: String, identifier: String?) async -> Bool {
-        guard let identifier else {
+    func areSolarOneShotsDisabled(in homeIdentifier: String, triggerIDs: Set<String>) async -> Bool {
+        guard status.contains(.authorized), storedHomes.contains(where: { $0.id == homeIdentifier }) else {
             return false
         }
-        return actionSets[homeIdentifier]?[identifier] != nil
+        return !triggerIDs.isEmpty && triggerIDs.allSatisfy { id in
+            guard let trigger = triggers[homeIdentifier]?[id], case .significant = trigger.schedule else {
+                return false
+            }
+            return trigger.executeOnce && !trigger.isEnabled
+        }
     }
 
-    func triggerExists(homeIdentifier: String, identifier: String?) async -> Bool {
-        guard let identifier else {
+    func matchesAutomation(
+        in homeIdentifier: String, binding: AutomationBinding, expected: ExpectedAutomationBinding
+    ) async -> Bool {
+        guard let sceneID = binding.actionSetIdentifier, let triggerID = binding.triggerIdentifier,
+              let scene = actionSets[homeIdentifier]?[sceneID],
+              let trigger = triggers[homeIdentifier]?[triggerID],
+              trigger.isEnabled, trigger.actionSetIdentifier == sceneID,
+              trigger.requiredOnAccessoryIdentifiers.isEmpty,
+              scene.requests.count == expected.actionRequests.count,
+              expected.actionRequests.allSatisfy(scene.requests.contains)
+        else {
             return false
         }
-        return triggers[homeIdentifier]?[identifier] != nil
+        if case .calendar(let actualDate, let days?) = trigger.schedule,
+           case .calendar(let expectedDate, let expectedDays?) = expected.triggerSchedule {
+            let calendar = Calendar.current
+            return Set(days) == Set(expectedDays)
+                && calendar.dateComponents([.hour, .minute], from: actualDate)
+                    == calendar.dateComponents([.hour, .minute], from: expectedDate)
+        }
+        return trigger.schedule == expected.triggerSchedule
     }
 
     func upsertActionSet(
@@ -821,10 +868,16 @@ final class MockHomeKitController: HomeKitControllerProtocol {
     }
 
     func deleteActionSet(homeIdentifier: String, identifier: String) async throws {
+        guard storedHomes.contains(where: { $0.id == homeIdentifier }) else {
+            throw HomeKitControllerError.homeNotFound(homeIdentifier)
+        }
         actionSets[homeIdentifier]?[identifier] = nil
     }
 
     func deleteTrigger(homeIdentifier: String, identifier: String) async throws {
+        guard storedHomes.contains(where: { $0.id == homeIdentifier }) else {
+            throw HomeKitControllerError.homeNotFound(homeIdentifier)
+        }
         triggers[homeIdentifier]?[identifier] = nil
     }
 

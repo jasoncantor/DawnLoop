@@ -10,119 +10,48 @@ struct HomeSelectionView: View {
     @State private var errorMessage: String?
     
     var body: some View {
-        VStack(spacing: 0) {
-            // Header
-            VStack(spacing: Theme.Spacing.medium) {
-                Text("Choose Your Home")
-                    .font(Theme.Typography.title2)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-                
-                Text("Select which Apple Home to use for Light Alarms")
-                    .font(Theme.Typography.body)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
-            .padding(.horizontal, Theme.Spacing.large)
-            .padding(.top, Theme.Spacing.xxLarge)
-            
-            // Content
-            if isLoading {
-                Spacer()
-                ProgressView()
-                    .scaleEffect(1.2)
-                Spacer()
-            } else if let error = errorMessage {
-                Spacer()
-                VStack(spacing: Theme.Spacing.medium) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 40))
-                        .foregroundStyle(Theme.Colors.warning)
-                    
-                    Text(error)
-                        .font(Theme.Typography.body)
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                        .multilineTextAlignment(.center)
-                    
-                    Button("Try Again") {
-                        Task { await loadHomes() }
-                    }
-                    .font(Theme.Typography.callout)
-                    .foregroundStyle(Theme.Colors.primary)
-                }
-                .padding(.horizontal, Theme.Spacing.large)
-                Spacer()
-            } else if homes.isEmpty {
-                Spacer()
-                VStack(spacing: Theme.Spacing.medium) {
-                    Image(systemName: "house.slash")
-                        .font(.system(size: 40))
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                    
-                    Text("No Homes Available")
-                        .font(Theme.Typography.body)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                    
+        ScrollView {
+            VStack(spacing: 20) {
+                SetupHeader(title: "Choose Your Home", detail: "Which Apple Home has your wake-up lights?")
+                if isLoading {
+                    ProgressView()
+                } else if let errorMessage {
+                    Text(errorMessage)
+                    Button("Try Again") { Task { await loadHomes() } }
+                } else if homes.isEmpty {
+                    Text("No Homes Available").font(Theme.Typography.headline)
                     Text("Create a home in the Apple Home app first, then return here.")
-                        .font(Theme.Typography.callout)
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                        .multilineTextAlignment(.center)
-
-                    Button("Check Again") {
-                        Task { await loadHomes() }
-                    }
-                    .font(Theme.Typography.callout)
-                    .foregroundStyle(Theme.Colors.primary)
-                }
-                .padding(.horizontal, Theme.Spacing.large)
-                Spacer()
-            } else {
-                // Home list
-                ScrollView {
-                    VStack(spacing: Theme.Spacing.medium) {
-                        ForEach(homes) { home in
-                            HomeCard(home: home) {
-                                Task {
-                                    await selectHome(home)
-                                }
-                            }
+                    Button("Check Again") { Task { await loadHomes() } }
+                } else {
+                    ForEach(homes) { home in
+                        HomeCard(home: home) {
+                            Task { await selectHome(home) }
                         }
+                        .disabled(!home.hasConnectedHub)
                     }
-                    .padding(.horizontal, Theme.Spacing.large)
-                    .padding(.vertical, Theme.Spacing.large)
                 }
+                Button("Back to Alarms") { environment.onboardingState.exitHomeAccessFlow() }
+                    .padding(.vertical, 10)
             }
-            
-            // Bottom info
-            if !isLoading && homes.count > 1 {
-                Text("You can change this later in settings")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Colors.textTertiary)
-                    .padding(.bottom, Theme.Spacing.xxLarge)
-            }
+            .padding(22)
+            .frame(maxWidth: 600)
+            .frame(maxWidth: .infinity)
         }
-        .background(Theme.Gradients.appBackground.ignoresSafeArea())
-        .task {
-            await loadHomes()
-        }
+        .background(Theme.Colors.canvas.ignoresSafeArea())
+        .tint(Theme.Colors.primary)
+        .task { await loadHomes() }
     }
-    
+
     private func loadHomes() async {
         isLoading = true
         errorMessage = nil
-        
-        do {
-            homes = await environment.homeSelectionService.availableHomes()
-            // Note: Even with a single home, we show the selection UI
-            // so the user can visibly see and confirm the active-home choice.
-            // The user must explicitly tap to proceed (VAL-HOME-001).
-        } catch {
-            errorMessage = "Unable to load homes. Please try again."
-        }
-        
+        homes = await environment.homeSelectionService.availableHomes()
         isLoading = false
     }
-    
+
     private func selectHome(_ home: HomeViewModel) async {
+        guard !isLoading else { return }
+        isLoading = true
         let success = await environment.homeSelectionService.selectHome(home.homeKitIdentifier)
         
         if success {
@@ -143,72 +72,32 @@ struct HomeCard: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: Theme.Spacing.medium) {
-                // Home icon
-                ZStack {
-                    Circle()
-                        .fill(
-                            home.isActive
-                                ? AnyShapeStyle(Theme.Gradients.warmGlow)
-                                : AnyShapeStyle(Theme.Colors.surface)
-                        )
-                        .frame(width: 48, height: 48)
-
-                    Image(systemName: "house.fill")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(home.isActive ? .white : Theme.Colors.textSecondary)
-                }
-                
-                // Home info
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(home.name)
-                        .font(Theme.Typography.bodyBold)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                    
-                    HStack(spacing: Theme.Spacing.small) {
-                        Label("\(home.roomCount) rooms", systemImage: "door.left.hand.closed")
-                            .font(Theme.Typography.caption)
-                        
-                        Text("•")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(Theme.Colors.textTertiary)
-                        
-                        Label("\(home.accessoryCount) accessories", systemImage: "lightbulb.fill")
-                            .font(Theme.Typography.caption)
+                Image(systemName: "house.fill")
+                    .font(.title2)
+                    .foregroundStyle(Theme.Colors.highlight)
+                    .frame(width: 48, height: 48)
+                    .background(Theme.Colors.sunriseOrange.opacity(0.12), in: Circle())
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(home.name).font(.headline)
+                    if !home.hasConnectedHub {
+                        Text("Home hub offline").foregroundStyle(Theme.Colors.warning)
+                    } else {
+                        HStack(spacing: 5) {
+                            Text("\(home.roomCount) \(home.roomCount == 1 ? "room" : "rooms")")
+                            Text("·")
+                            Text("\(home.accessoryCount) \(home.accessoryCount == 1 ? "accessory" : "accessories")")
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(Theme.Colors.textSecondary)
                 }
-                
                 Spacer()
-                
-                // Selection indicator
-                if home.isActive {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundStyle(Theme.Colors.primary)
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.Colors.textTertiary)
-                }
+                Image(systemName: home.isActive ? "checkmark.circle.fill" : "chevron.right")
+                    .font(home.isActive ? .title2 : .footnote.bold())
+                    .foregroundStyle(home.isActive ? Theme.Colors.highlight : .secondary)
             }
-            .padding(Theme.Spacing.large)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.large)
-                    .fill(Theme.Colors.elevatedSurface)
-                    .shadow(
-                        color: home.isActive ? Theme.Colors.sunriseOrange.opacity(0.18) : Color.black.opacity(0.05),
-                        radius: home.isActive ? 10 : 4,
-                        x: 0,
-                        y: home.isActive ? 5 : 2
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.large)
-                    .stroke(
-                        home.isActive ? Theme.Colors.sunriseOrange.opacity(0.35) : Theme.Colors.hairline,
-                        lineWidth: home.isActive ? 1.5 : 1
-                    )
-            )
+            .padding(18)
+            .background(Theme.Colors.panel, in: RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(PressableButtonStyle())
     }

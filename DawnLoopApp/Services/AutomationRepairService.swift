@@ -26,6 +26,7 @@ final class AutomationRepairService {
         }
 
         let summary = await validationSummary(for: alarm, schedule: schedule)
+        guard !Task.isCancelled else { return summary }
         try? await alarmRepository.updateValidationState(
             for: alarm.id,
             state: summary.state,
@@ -41,7 +42,7 @@ final class AutomationRepairService {
         }
 
         let current = await validationSummary(for: alarm, schedule: schedule)
-        if current.state == .invalidAccessories || current.state == .homeUnavailable || current.state == .permissionRevoked {
+        if current.state == .valid || current.state == .invalidAccessories || current.state == .homeUnavailable || current.state == .permissionRevoked {
             try await alarmRepository.updateValidationState(
                 for: alarm.id,
                 state: current.state,
@@ -63,11 +64,7 @@ final class AutomationRepairService {
         schedule: WeekdaySchedule?,
         now: Date = Date()
     ) async -> ValidationStateSummary? {
-        guard
-            alarm.isEnabled,
-            alarm.timeReference == .clock,
-            !(schedule ?? .never).isRepeating
-        else {
+        guard alarm.isEnabled, !(schedule ?? .never).isRepeating else {
             return nil
         }
 
@@ -77,19 +74,29 @@ final class AutomationRepairService {
         descriptor.predicate = #Predicate { $0.alarmId == alarmID }
         let bindings = (try? context.fetch(descriptor)) ?? []
 
-        let scheduledTimes = bindings.compactMap(\.scheduledTime)
-        guard !scheduledTimes.isEmpty, let lastFire = scheduledTimes.max(), lastFire < now else {
-            return nil
+        if alarm.isSolarBased {
+            // Solar triggers have no absolute fire date. Only retire a complete set
+            // of disabled execute-once steps from the current alarm revision.
+            let ids = Set(bindings.compactMap(\.triggerIdentifier))
+            guard let homeID = alarm.homeIdentifier,
+                  bindings.count == alarm.stepCount, ids.count == alarm.stepCount,
+                  Set(bindings.map(\.stepNumber)) == Set(0..<alarm.stepCount),
+                  bindings.allSatisfy({ ($0.lastVerifiedAt ?? $0.createdAt) >= alarm.updatedAt }),
+                  await homeKitController.areSolarOneShotsDisabled(in: homeID, triggerIDs: ids)
+            else { return nil }
+        } else {
+            // An edit after the last fire means stale bindings from a previous run.
+            guard let lastFire = bindings.compactMap(\.scheduledTime).max(),
+                  lastFire < now, alarm.updatedAt <= lastFire else { return nil }
         }
 
-        // If the alarm was edited or toggled after those steps fired, the bindings are
-        // stale leftovers of a pending re-sync, not proof the alarm is finished -
-        // disabling here would turn off an alarm the user just rescheduled.
-        guard alarm.updatedAt <= lastFire else {
-            return nil
+        guard !Task.isCancelled else { return nil }
+        do {
+            try await alarmRepository.setAlarmEnabled(alarm, enabled: false)
+            try await generationService.removeAutomations(for: alarm)
+        } catch {
+            return cleanupNeeded
         }
-
-        try? await alarmRepository.setAlarmEnabled(alarm, enabled: false)
         let summary = ValidationStateSummary(
             state: .valid,
             message: "One-time alarm finished. Turn it on again to reschedule it.",
@@ -105,8 +112,22 @@ final class AutomationRepairService {
         return summary
     }
 
+    private var cleanupNeeded: ValidationStateSummary {
+        ValidationStateSummary(
+            state: .outOfSync,
+            message: "Apple Home still has steps for this alarm. Retry cleanup to remove them.",
+            requiresUserAction: true,
+            lastUpdated: Date()
+        )
+    }
+
     private func validationSummary(for alarm: WakeAlarm, schedule: WeekdaySchedule?) async -> ValidationStateSummary {
         guard alarm.isEnabled else {
+            let alarmID = alarm.id
+            let query = FetchDescriptor<AutomationBinding>(predicate: #Predicate { $0.alarmId == alarmID })
+            guard (try? ModelContext(modelContainer).fetchCount(query)) == 0 else {
+                return cleanupNeeded
+            }
             return ValidationStateSummary(
                 state: .valid,
                 message: "Alarm is disabled.",
@@ -115,6 +136,7 @@ final class AutomationRepairService {
             )
         }
 
+        await homeKitController.ensureLoaded()
         guard homeKitController.authorizationStatus().contains(.authorized) else {
             return ValidationStateSummary(
                 state: .permissionRevoked,
@@ -134,7 +156,7 @@ final class AutomationRepairService {
         }
 
         let homes = await homeKitController.homes()
-        guard homes.contains(where: { $0.id == homeIdentifier }) else {
+        guard let home = homes.first(where: { $0.id == homeIdentifier }) else {
             return ValidationStateSummary(
                 state: .homeUnavailable,
                 message: "The selected Apple Home is no longer available.",
@@ -143,7 +165,17 @@ final class AutomationRepairService {
             )
         }
 
+        guard home.homeHubState == .connected else {
+            return ValidationStateSummary(
+                state: .homeUnavailable,
+                message: "Check the home hub in \(home.name), then try again.",
+                requiresUserAction: true,
+                lastUpdated: Date()
+            )
+        }
+
         let accessories = await homeKitController.accessories(in: homeIdentifier)
+            .filter { $0.capability.supportsBrightness }
         let availableAccessoryIDs = Set(accessories.map(\.id))
         let selectedAccessoryIDs = Set(alarm.selectedAccessoryIdentifiers)
 
@@ -185,9 +217,9 @@ final class AutomationRepairService {
         let allBindings = (try? context.fetch(descriptor)) ?? []
         if allBindings.isEmpty {
             return ValidationStateSummary(
-                state: .needsSync,
+                state: .outOfSync,
                 message: "Home automation has not been created yet.",
-                requiresUserAction: false,
+                requiresUserAction: true,
                 lastUpdated: Date()
             )
         }
@@ -205,7 +237,7 @@ final class AutomationRepairService {
 
         let expectedKeys = Set(expectedBindings.map(\.bindingKey))
         let actualKeys = Set(bindings.map(BindingKey.init(binding:)))
-        if expectedKeys != actualKeys {
+        if expectedKeys != actualKeys || bindings.count != expectedBindings.count {
             return ValidationStateSummary(
                 state: .outOfSync,
                 message: "Home automation bindings are missing or outdated.",
@@ -227,21 +259,14 @@ final class AutomationRepairService {
                 )
             }
 
-            let actionSetExists = await homeKitController.actionSetExists(
-                homeIdentifier: homeIdentifier,
-                identifier: binding.actionSetIdentifier
-            )
-            let triggerExists = await homeKitController.triggerExists(
-                homeIdentifier: homeIdentifier,
-                identifier: binding.triggerIdentifier
-            )
-
-            guard actionSetExists, triggerExists else {
-                binding.markInvalid(reason: "Missing HomeKit automation objects")
+            guard await homeKitController.matchesAutomation(
+                in: homeIdentifier, binding: binding, expected: expected
+            ) else {
+                binding.markInvalid(reason: "HomeKit scene or schedule mismatch")
                 try? context.save()
                 return ValidationStateSummary(
                     state: .outOfSync,
-                    message: "HomeKit automation is missing pieces and needs repair.",
+                    message: "A scene or schedule changed in Apple Home.",
                     requiresUserAction: true,
                     lastUpdated: Date()
                 )

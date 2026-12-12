@@ -585,6 +585,8 @@ final class AlarmEditorValidationTests: XCTestCase {
 
         // Assert - Error is cleared
         XCTAssertNil(editorState.validation.invalidatedAccessoryError)
+        XCTAssertTrue(editorState.validate())
+        XCTAssertEqual(editorState.createAlarm()?.selectedAccessoryIdentifiers, ["new-acc"])
     }
 
     // MARK: - VAL-ALARM-004: Preview blocked from invalid editor states

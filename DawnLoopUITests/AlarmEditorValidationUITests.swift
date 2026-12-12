@@ -80,6 +80,43 @@ final class AlarmEditorValidationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Morning Glow"].exists)
     }
 
+    func testTimeAndLightSheetsKeepTheEditedAlarm() throws {
+        let app = launchConfiguredApp()
+        app.buttons["Create Your First Alarm"].tap()
+        let name = app.textFields["Alarm Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Morning Light\n")
+
+        app.buttons["Sunrise"].tap()
+        let clock = app.buttons["changeWakeTime"]
+        XCTAssertFalse(clock.exists)
+        app.buttons["Clock"].tap()
+        clock.tap()
+        let minuteWheel = app.pickerWheels.element(boundBy: 1)
+        XCTAssertTrue(minuteWheel.waitForExistence(timeout: 5))
+        minuteWheel.adjust(toPickerWheelValue: "15")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(clock.waitForExistence(timeout: 5))
+        XCTAssertTrue(clock.label.contains("15"))
+
+        let lights = app.buttons["chooseAlarmLights"]
+        lights.tap()
+        let bedroom = app.buttons.containing(.staticText, identifier: "Bedroom Light").firstMatch
+        XCTAssertTrue(bedroom.waitForExistence(timeout: 5))
+        bedroom.tap()
+        app.buttons["Done"].tap()
+        app.buttons["Save"].tap()
+        let saved = app.staticTexts["Morning Light"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.tap()
+        XCTAssertTrue(clock.waitForExistence(timeout: 5))
+        XCTAssertTrue(clock.label.contains("15"))
+        lights.tap()
+        XCTAssertTrue(bedroom.waitForExistence(timeout: 5))
+        XCTAssertEqual(bedroom.value as? String, "Selected")
+    }
+
     func testCreateAlarmWithCustomRepeatFlow() throws {
         let app = launchConfiguredApp()
 

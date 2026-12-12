@@ -44,11 +44,8 @@ final class AppStoreScreenshotTests: XCTestCase {
         let nameField = app.textFields["Alarm Name"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
         nameField.tap()
-        nameField.typeText("Bedroom Wake")
-
-        if app.keyboards.count > 0 {
-            app.navigationBars["New Alarm"].firstMatch.tap()
-        }
+        nameField.typeText("Bedroom Wake\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
 
         capture("05-alarm-editor")
     }

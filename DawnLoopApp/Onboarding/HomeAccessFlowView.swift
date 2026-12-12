@@ -109,7 +109,7 @@ struct AlarmSetupReadyView: View {
                             .fill(Theme.Colors.surface)
                             .frame(width: 120, height: 120)
                             .shadow(
-                                color: Theme.Colors.dawnPurple.opacity(0.3),
+                                color: Theme.Colors.sunriseOrange.opacity(0.3),
                                 radius: 20,
                                 x: 0,
                                 y: 10

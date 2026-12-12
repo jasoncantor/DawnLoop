@@ -49,7 +49,7 @@ final class HomeDiscoveryFlowTests: XCTestCase {
         XCTAssertTrue(homeSelectionVisible, "Home Selection UI must be visible with seeded test data")
         
         // Verify the explanatory subtitle is shown
-        XCTAssertTrue(app.staticTexts["Select which Apple Home to use for Light Alarms"].exists,
+        XCTAssertTrue(app.staticTexts["Which Apple Home has your wake-up lights?"].exists,
                      "Home selection should show explanatory subtitle (VAL-HOME-001)")
         
         // Verify the test home is visible with its name
@@ -82,22 +82,11 @@ final class HomeDiscoveryFlowTests: XCTestCase {
         let app = launchConfiguredApp()
         app.launch()
 
-        completeOnboarding(in: app)
-
-        // Wait for either accessory discovery or empty state
-        let discoveryLoaded = app.staticTexts["Select Your Lights"].waitForExistence(timeout: 10)
-        let noLights = app.staticTexts["No Compatible Lights"].waitForExistence(timeout: 2)
-        let preparing = app.staticTexts["Preparing your home..."].waitForExistence(timeout: 2)
-        
-        if discoveryLoaded {
-            // Verify room section structure can exist
-            // Actual room detection requires real HomeKit data
-            XCTAssertTrue(app.staticTexts["Select Your Lights"].exists)
-        } else if noLights {
-            // Valid empty state
-            XCTAssertTrue(app.staticTexts["No lights with brightness control were found in this home."].exists)
+        openLights(in: app)
+        for room in ["Bedroom", "Kitchen", "Living Room"] {
+            XCTAssertTrue(app.staticTexts[room].exists)
+            XCTAssertTrue(app.buttons.containing(.staticText, identifier: "\(room) Light").firstMatch.exists)
         }
-        // If preparing, single home was auto-selected and may transition
     }
 
     func testAccessoryDiscovery_EmptyStateAction() throws {
@@ -118,32 +107,36 @@ final class HomeDiscoveryFlowTests: XCTestCase {
         let app = launchConfiguredApp()
         app.launch()
 
-        completeOnboarding(in: app)
-
-        // Wait for discovery view with accessories
-        if app.staticTexts["Select Your Lights"].waitForExistence(timeout: 10) {
-            // Switch Home button should be available when accessories are shown
-            XCTAssertTrue(app.buttons["Switch Home"].exists)
-        }
+        openLights(in: app)
+        app.buttons.containing(.staticText, identifier: "Bedroom Light").firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 light selected"].waitForExistence(timeout: 5))
+        app.buttons["Switch Home"].tap()
+        XCTAssertTrue(app.staticTexts["Choose Your Home"].waitForExistence(timeout: 5))
+        app.buttons.containing(.staticText, identifier: "Test Home").firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 light selected"].waitForExistence(timeout: 5))
     }
 
     func testAccessoryDiscovery_ContinueAction() throws {
         let app = launchConfiguredApp()
         app.launch()
 
-        completeOnboarding(in: app)
-
-        // Wait for discovery view
-        if app.staticTexts["Select Your Lights"].waitForExistence(timeout: 10) {
-            // Continue button should exist (either "Continue" or "Skip for Now")
-            let continueButton = app.buttons["Continue"]
-            let skipButton = app.buttons["Skip for Now"]
-            
-            XCTAssertTrue(continueButton.exists || skipButton.exists)
-        }
+        openLights(in: app)
+        XCTAssertTrue(app.buttons["Skip for Now"].exists)
+        app.buttons.containing(.staticText, identifier: "Kitchen Light").firstMatch.tap()
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.navigationBars["DawnLoop"].waitForExistence(timeout: 5))
     }
     
     // MARK: - Helper Methods
+
+    private func openLights(in app: XCUIApplication) {
+        completeOnboarding(in: app)
+        let home = app.buttons.containing(.staticText, identifier: "Test Home").firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
+        home.tap()
+        XCTAssertTrue(app.staticTexts["Select Your Lights"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Bedroom"].waitForExistence(timeout: 5))
+    }
 
     private func launchConfiguredApp() -> XCUIApplication {
         let app = XCUIApplication()
