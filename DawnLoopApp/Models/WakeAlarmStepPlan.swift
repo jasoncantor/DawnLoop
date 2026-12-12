@@ -183,15 +183,18 @@ struct WakeAlarmStepPlanner {
     static func planSteps(
         for alarm: WakeAlarm, stepCount: Int = defaultStepCount, wakeTime: Date? = nil
     ) -> [WakeAlarmStep] {
+        // Home manages Adaptive Lighting. A manual color write can turn it
+        // off, even when it came from an older alarm configuration.
+        let leaveColorAlone = alarm.colorMode == .adaptiveLighting || alarm.colorMode == .brightnessOnly
         return planSteps(
             wakeTime: wakeTime ?? alarm.wakeTimeDate(),
             durationMinutes: alarm.durationMinutes,
             curve: alarm.gradientCurve,
             startBrightness: alarm.startBrightness,
             targetBrightness: alarm.targetBrightness,
-            targetColorTemperature: alarm.targetColorTemperature,
-            targetHue: alarm.targetHue,
-            targetSaturation: alarm.targetSaturation,
+            targetColorTemperature: leaveColorAlone ? nil : alarm.targetColorTemperature,
+            targetHue: leaveColorAlone ? nil : alarm.targetHue,
+            targetSaturation: leaveColorAlone ? nil : alarm.targetSaturation,
             stepCount: stepCount
         )
     }
@@ -245,16 +248,8 @@ struct WakeAlarmStepPlanner {
         let degradation: PlanDegradation
 
         switch alarm.colorMode {
-        case .brightnessOnly:
-            adjustedSteps = fullPlan.map { step in
-                WakeAlarmStep(
-                    timestamp: step.timestamp,
-                    brightness: step.brightness,
-                    colorTemperature: nil,
-                    hue: nil,
-                    saturation: nil
-                )
-            }
+        case .brightnessOnly, .adaptiveLighting:
+            adjustedSteps = fullPlan
             degradation = .none
 
         case .colorTemperature:

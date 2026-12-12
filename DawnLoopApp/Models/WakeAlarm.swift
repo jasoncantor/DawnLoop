@@ -42,6 +42,7 @@ enum GradientCurve: String, Codable, Sendable, CaseIterable {
 /// Represents the color mode for the alarm
 enum AlarmColorMode: String, Codable, Sendable, CaseIterable {
     case brightnessOnly = "brightness_only"
+    case adaptiveLighting = "adaptive_lighting"
     case colorTemperature = "color_temperature"
     case fullColor = "full_color"
 
@@ -49,6 +50,8 @@ enum AlarmColorMode: String, Codable, Sendable, CaseIterable {
         switch self {
         case .brightnessOnly:
             return "Brightness Only"
+        case .adaptiveLighting:
+            return "Adaptive Lighting"
         case .colorTemperature:
             return "Warm Light"
         case .fullColor:

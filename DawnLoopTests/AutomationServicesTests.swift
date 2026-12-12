@@ -115,6 +115,61 @@ final class AutomationServicesTests: XCTestCase {
         XCTAssertEqual(item.rampMinutes, 10)
     }
 
+    func testSwitchingToAdaptiveLightingReplacesManualColorInEveryScene() async throws {
+        let homeID = "test-home-uuid-001"
+        let lights = await controller.accessories(in: homeID)
+        let alarm = WakeAlarm(
+            name: "Sunrise", wakeTimeSeconds: 7 * 3600, durationMinutes: 30,
+            stepCount: 3, gradientCurve: .linear, colorMode: .fullColor,
+            startBrightness: 10, targetBrightness: 90, targetHue: 40, targetSaturation: 80,
+            selectedAccessoryIdentifiers: lights.map(\.id), homeIdentifier: homeID
+        )
+        try await repository.saveAlarm(alarm, schedule: .everyDay)
+        try await generationService.syncAlarm(alarm, schedule: .everyDay)
+        let manual = controller.storedActionSets(for: homeID).flatMap(\.requests)
+        XCTAssertTrue(manual.contains { $0.characteristicType == HMCharacteristicTypeHue })
+        XCTAssertTrue(manual.contains { $0.characteristicType == HMCharacteristicTypeColorTemperature })
+
+        let editor = AlarmEditorState()
+        let accessories = lights.map { light in
+            AccessoryViewModel(
+                id: light.id, homeKitIdentifier: light.id, name: light.name,
+                roomName: light.roomName, capability: light.capability,
+                isSelected: true, isReachable: true
+            )
+        }
+        editor.load(alarm: alarm, availableAccessories: accessories, schedule: .everyDay)
+        editor.colorMode = .colorTemperature
+        editor.colorMode = .adaptiveLighting
+        editor.regeneratePreview()
+        XCTAssertEqual(editor.previewSteps.map(\.brightness), [10, 50, 90])
+        XCTAssertTrue(editor.previewSteps.allSatisfy {
+            $0.colorTemperature == nil && $0.hue == nil && $0.saturation == nil
+        })
+        let edited = try XCTUnwrap(editor.createAlarm())
+        edited.homeIdentifier = homeID
+        try await repository.saveAlarm(edited, schedule: .everyDay)
+        let saved = await repository.fetchAlarm(byId: alarm.id)
+        let adaptive = try XCTUnwrap(saved)
+        XCTAssertEqual(adaptive.colorMode, .adaptiveLighting)
+        XCTAssertNil(adaptive.targetColorTemperature)
+        XCTAssertNil(adaptive.targetHue)
+        XCTAssertNil(adaptive.targetSaturation)
+
+        try await generationService.syncAlarm(adaptive, schedule: .everyDay)
+        let scenes = controller.storedActionSets(for: homeID)
+        XCTAssertEqual(scenes.count, 3)
+        for scene in scenes {
+            for light in lights {
+                let requests = scene.requests.filter { $0.accessoryIdentifier == light.id }
+                XCTAssertEqual(requests.map(\.characteristicType).sorted(),
+                               [HMCharacteristicTypePowerState, HMCharacteristicTypeBrightness].sorted())
+            }
+        }
+        let validation = await repairService.validateAlarm(adaptive, schedule: .everyDay)
+        XCTAssertEqual(validation.state, .valid)
+    }
+
     func testWarmLightSkipsOnlyTemperatureOnRGBLights() async throws {
         let homeID = "test-home-uuid-001"
         let rgb = AccessorySnapshot(

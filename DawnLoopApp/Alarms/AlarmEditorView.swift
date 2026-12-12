@@ -283,6 +283,31 @@ struct AlarmEditorView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .accessibilityIdentifier("alarmColorMode")
+            }
+            if state.colorMode == .adaptiveLighting {
+                if !state.selectedAccessoryIds.isEmpty && !state.canShowColorTemperature {
+                    EditorCallout(
+                        message: "These lights only receive brightness changes. Choose a light with adjustable warmth to use Adaptive Lighting.",
+                        systemImage: "info.circle",
+                        tint: Theme.Colors.textSecondary
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Follow Apple Home", systemImage: "sun.max.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.Colors.highlight)
+                        Text("Turn on Adaptive Lighting for each supported light in the Home app. Apple Home adjusts warmth throughout the day as DawnLoop raises brightness.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("[Set up Adaptive Lighting](https://support.apple.com/guide/iphone/control-accessories-iph0a717a8fd/ios)")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(Theme.Colors.panel, in: RoundedRectangle(cornerRadius: 18))
+                }
             }
             // Color temperature controls - only show if capability supports it (VAL-ALARM-002)
             if state.colorMode == .colorTemperature && state.canShowColorTemperature {

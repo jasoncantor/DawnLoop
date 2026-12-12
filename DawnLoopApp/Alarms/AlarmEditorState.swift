@@ -172,7 +172,7 @@ final class AlarmEditorState {
     /// making Warm Light and Full Color alarms unsaveable.
     private func applyColorModeDefaults() {
         switch colorMode {
-        case .brightnessOnly:
+        case .brightnessOnly, .adaptiveLighting:
             break
         case .colorTemperature:
             if targetColorTemperature == nil {
@@ -192,7 +192,7 @@ final class AlarmEditorState {
     /// mode stay editable in the form but never leak into the saved alarm or preview.
     var sanitizedColorTargets: (colorTemperature: Int?, hue: Int?, saturation: Int?) {
         switch colorMode {
-        case .brightnessOnly:
+        case .brightnessOnly, .adaptiveLighting:
             return (nil, nil, nil)
         case .colorTemperature:
             return (targetColorTemperature, nil, nil)
@@ -257,7 +257,7 @@ final class AlarmEditorState {
         let hasTunableWhite = caps.contains { $0 == .tunableWhite }
 
         switch colorMode {
-        case .brightnessOnly:
+        case .brightnessOnly, .adaptiveLighting:
             return nil
         case .colorTemperature:
             if caps.contains(where: { !$0.supportsColorTemperature }) {
@@ -356,7 +356,7 @@ final class AlarmEditorState {
                 newValidation.colorError = colorMessages.joined(separator: "; ")
             }
 
-        case .brightnessOnly:
+        case .brightnessOnly, .adaptiveLighting:
             break
         }
 
