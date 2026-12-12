@@ -475,7 +475,14 @@ final class AlarmListStore {
         do {
             let summary = try await environment.automationGenerationService.resetDawnLoopArtifacts()
             await refresh()
-            var message = "Removed \(summary.triggersRemoved) triggers and \(summary.actionSetsRemoved) scenes across \(summary.homesVisited) homes. Cleared \(summary.bindingsCleared) local bindings."
+            func count(_ value: Int, _ noun: String) -> String {
+                "\(value) \(noun)\(value == 1 ? "" : "s")"
+            }
+            let triggers = count(summary.triggersRemoved, "trigger")
+            let scenes = count(summary.actionSetsRemoved, "scene")
+            let homes = count(summary.homesVisited, "home")
+            let bindings = count(summary.bindingsCleared, "local binding")
+            var message = "Removed \(triggers) and \(scenes) from \(homes). Cleared \(bindings)."
             if summary.bindingsRetained > 0 {
                 message += " Alarms in unavailable homes may still run. Restore access and retry the reset."
             }

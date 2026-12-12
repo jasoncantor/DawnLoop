@@ -73,6 +73,8 @@ final class AlarmPreviewFlowTests: XCTestCase {
         let confirmationAlert = app.alerts["Nuke DawnLoop HomeKit?"]
         XCTAssertTrue(confirmationAlert.waitForExistence(timeout: 5))
         confirmationAlert.buttons["Nuke"].tap()
-        XCTAssertTrue(app.alerts["DawnLoop"].waitForExistence(timeout: 5))
+        let result = app.alerts["DawnLoop"]
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertTrue(result.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "from 1 home.")).firstMatch.exists)
     }
 }
