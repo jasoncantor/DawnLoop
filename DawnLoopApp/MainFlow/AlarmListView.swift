@@ -573,59 +573,50 @@ struct AlarmListView: View {
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
             } else {
-                Section {
-                    WakeSummary(store: store)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    if store.isHomeConfigured {
-                        Button(action: store.startSetupFlow) {
-                            HStack {
-                                Label(store.activeHomeName ?? "Apple Home", systemImage: "house.fill")
-                                    .lineLimit(2)
-                                Spacer()
-                                Text("\(store.configuredLightCount) \(store.configuredLightCount == 1 ? "light" : "lights")")
-                                    .foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.bold())
-                            }
-                            .font(Theme.Typography.callout)
-                            .padding(.vertical, 4)
-                        }
-                        .accessibilityHint("Change home or lights")
-                    }
-                }
+                WakeSummary(store: store)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
 
                 if !store.items.isEmpty {
-                    Section {
-                        ForEach(store.items) { item in
-                            AlarmRow(item: item, store: store)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button("Delete", role: .destructive) {
-                                        store.pendingDeleteItem = item
-                                    }
-                                    Button("Duplicate") {
-                                        Task { await store.duplicate(item) }
-                                    }
-                                    .tint(Theme.Colors.dawnPurple)
-                                }
+                    HStack {
+                        Text("Alarms").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        if store.isValidating {
+                            ProgressView().controlSize(.small)
                         }
-                    } header: {
-                        HStack {
-                            Text("Light Alarms")
-                            Spacer()
-                            if store.isValidating {
-                                ProgressView().controlSize(.small)
-                            }
+                        Spacer()
+                        if store.isHomeConfigured {
+                            HomeLink(store: store)
                         }
                     }
-                    .listSectionSpacing(20)
+                    .listRowInsets(EdgeInsets(top: 12, leading: 24, bottom: 4, trailing: 24))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+
+                    ForEach(store.items) { item in
+                        AlarmRow(item: item, store: store)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 18, bottom: 6, trailing: 18))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button("Delete", role: .destructive) {
+                                    store.pendingDeleteItem = item
+                                }
+                                Button("Duplicate") {
+                                    Task { await store.duplicate(item) }
+                                }
+                                .tint(.indigo)
+                            }
+                    }
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.Gradients.appBackground.ignoresSafeArea())
+        .background(Theme.Colors.canvas.ignoresSafeArea())
+        .toolbarBackground(.hidden, for: .navigationBar)
         .navigationTitle("DawnLoop")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if store.isHomeConfigured && !store.items.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -743,64 +734,143 @@ struct AlarmListView: View {
     }
 }
 
-private struct WakeSummary: View {
+private struct HomeLink: View {
     let store: AlarmListStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        Button(action: store.startSetupFlow) {
+            HStack(spacing: 6) {
+                Image(systemName: "house.fill")
+                Text(store.activeHomeName ?? "Apple Home").lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption2.bold())
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue("\(store.configuredLightCount) \(store.configuredLightCount == 1 ? "light" : "lights") selected")
+        .accessibilityHint("Change home or lights")
+    }
+}
+
+private struct WakeSummary: View {
+    let store: AlarmListStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
             if !store.isHomeConfigured {
-                Text("Finish Home Setup")
-                    .font(Theme.Typography.title1)
-                Button("Choose Home and Lights", action: store.startSetupFlow)
-                    .buttonStyle(.borderedProminent)
+                emptyState(title: "Finish Home Setup", detail: "Choose the lights you’d like to wake up to.")
+                PrimaryButton(title: "Choose Home and Lights", action: store.startSetupFlow)
                     .accessibilityIdentifier("chooseHomeAndLightsButton")
             } else if store.items.isEmpty {
-                Text("No Alarms Yet")
-                    .font(Theme.Typography.title1)
-                Text("Set a wake-up time and let your lights brighten gradually.")
-                    .font(Theme.Typography.body)
-                    .frame(maxWidth: 230, alignment: .leading)
-                Button("Create Your First Alarm") {
+                emptyState(title: "No Alarms Yet", detail: "Set a wake-up time and let your lights brighten gradually.")
+                PrimaryButton(title: "Create Your First Alarm") {
                     Task { await store.startCreate() }
                 }
-                .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("createFirstAlarmButton")
-                .controlSize(.large)
-                .padding(.top, 8)
+                HomeLink(store: store).padding(.top, 12)
             } else if let item = store.nextAlarm {
-                Label("Next wake-up", systemImage: "sunrise.fill")
-                    .font(Theme.Typography.headline)
-                if let date = item.nextRunDate {
-                    Text(date, style: .time)
-                        .font(.system(size: 46, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.65)
-                    Text(date.formatted(.dateTime.weekday(.wide).month().day()))
-                        .font(Theme.Typography.bodyBold)
-                    if item.alarm.stepCount > 1 {
-                        Text("Light starts at \(date.addingTimeInterval(-Double(item.alarm.durationMinutes * 60)), style: .time)")
-                            .font(Theme.Typography.callout)
+                VStack(spacing: 2) {
+                    Text("NEXT WAKE-UP")
+                        .font(.caption.weight(.semibold))
+                        .tracking(2)
+                        .foregroundStyle(.primary.opacity(0.76))
+                    if let date = item.nextRunDate {
+                        WakeTime(date: date, size: 88)
+                        Text(date.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                            .font(.headline.weight(.medium))
+                    } else {
+                        Text(item.alarm.timeDisplayText)
+                            .font(.system(.largeTitle, design: .rounded, weight: .medium))
+                        Text(item.schedule.displayText)
                     }
-                } else {
-                    Text(item.alarm.timeDisplayText)
-                        .font(Theme.Typography.title1)
-                    Text(item.schedule.displayText)
                 }
+                .shadow(color: Theme.Colors.canvas.opacity(0.35), radius: 8, y: 3)
+                Spacer(minLength: 154)
+                RampSummary(item: item)
             } else {
-                Image(systemName: "sun.horizon.fill").font(.title)
-                Text(store.isValidating ? "Checking alarms" : "No wake-up scheduled")
-                    .font(Theme.Typography.title2)
-                Text(store.items.contains { $0.validation.isActionable }
-                     ? "Check the alarms below." : "Turn on an alarm to schedule your next wake-up.")
-                    .font(Theme.Typography.callout)
+                emptyState(
+                    title: store.isValidating ? "Checking alarms" : "No wake-up scheduled",
+                    detail: store.items.contains { $0.validation.isActionable }
+                        ? "Check the alarms below." : "Turn on an alarm to schedule your next wake-up."
+                )
             }
         }
-        .tint(Theme.Colors.dawnPurple)
-        .foregroundStyle(.white)
-        .padding(22)
-        .frame(maxWidth: .infinity, minHeight: 184, alignment: .leading)
-        .background { DawnBanner() }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 26)
+        .padding(.top, 30)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, minHeight: store.items.isEmpty ? 555 : 418)
+        .background {
+            MorningSky()
+                .padding(.top, -140)
+                .padding(.bottom, -60)
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: store.nextAlarm?.id)
+    }
+
+    private func emptyState(title: String, detail: String) -> some View {
+        VStack(spacing: 12) {
+            Text(title)
+                .font(.system(.largeTitle, design: .rounded, weight: .semibold))
+            Text(detail)
+                .font(.body)
+                .foregroundStyle(.primary.opacity(0.84))
+                .lineSpacing(3)
+                .frame(maxWidth: 285)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.top, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.bottom, 200)
+    }
+}
+
+private struct RampSummary: View {
+    let item: AlarmListItem
+
+    var body: some View {
+        let alarm = item.alarm
+        let steps = WakeAlarmStepPlanner.planSteps(
+            for: alarm, stepCount: alarm.stepCount, wakeTime: item.nextRunDate
+        )
+        if alarm.stepCount > 1 {
+            HStack(alignment: .center, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sun.horizon")
+                        Text("First light")
+                    }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary.opacity(0.76))
+                    if item.nextRunDate != nil, let start = steps.first?.timestamp {
+                        Text(start, style: .time)
+                    } else {
+                        Text("\(alarm.durationMinutes) min early")
+                    }
+                }
+                LightRamp(steps: steps)
+                    .frame(height: 34)
+                VStack(alignment: .trailing, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sun.max.fill")
+                        Text("Brightness")
+                    }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary.opacity(0.76))
+                    Text("\(alarm.targetBrightness)%")
+                }
+            }
+            .font(.system(.title3, design: .rounded, weight: .semibold))
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Gradually brightens over \(alarm.durationMinutes) minutes")
+        } else {
+            Label("\(alarm.targetBrightness)% at wake-up", systemImage: "sun.max.fill")
+                .font(.headline)
+        }
     }
 }
 
@@ -809,19 +879,21 @@ private struct AlarmRow: View {
     let store: AlarmListStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let alarm = item.alarm
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Button {
                     Task { await store.edit(item) }
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(item.alarm.name)
-                            .font(Theme.Typography.headline)
-                        Text(item.alarm.timeDisplayText)
-                            .font(Theme.Typography.title1)
-                            .monospacedDigit()
+                        Text(alarm.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(alarm.isEnabled ? Theme.Colors.highlight : .secondary)
+                        Text(alarm.timeDisplayText)
+                            .font(.system(.largeTitle, design: .rounded, weight: .medium))
+                            .foregroundStyle(alarm.isEnabled ? Color.primary : .secondary)
                         Text(item.schedule.displayText)
-                            .font(Theme.Typography.callout)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -833,60 +905,70 @@ private struct AlarmRow: View {
                 .accessibilityHint("Edit alarm")
 
                 if store.busyAlarmID == item.id {
-                    ProgressView().frame(width: 52, height: 44)
+                    ProgressView().frame(width: 56, height: 44)
                 } else {
                     Button {
                         Task { await store.toggleEnabled(item) }
                     } label: {
-                        Image(systemName: "power")
-                            .font(.title3.bold())
-                            .foregroundStyle(item.alarm.isEnabled ? .white : Theme.Colors.textSecondary)
-                            .frame(width: 52, height: 44)
-                            .background(item.alarm.isEnabled ? Theme.Colors.dawnPurple : Theme.Colors.surface, in: Capsule())
+                        Capsule()
+                            .fill(alarm.isEnabled ? Theme.Colors.sunriseOrange : Color.primary.opacity(0.18))
+                            .frame(width: 54, height: 32)
+                            .overlay(alignment: alarm.isEnabled ? .trailing : .leading) {
+                                Circle().fill(.white).padding(3).shadow(color: .black.opacity(0.2), radius: 2)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.alarm.isEnabled ? "Disable alarm" : "Enable alarm")
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel(alarm.isEnabled ? "Disable alarm" : "Enable alarm")
                     .accessibilityIdentifier("toggle-\(item.id)")
                 }
             }
 
+            Divider()
             if item.validation.isActionable {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
-                        Text(item.validation.displayText)
-                    }
-                    .font(Theme.Typography.headline)
+                    Label(item.validation.displayText, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.Colors.highlight)
+                        .font(.headline)
                     if let reason = item.validation.message {
-                        Text(reason).font(Theme.Typography.callout)
+                        Text(reason).foregroundStyle(.secondary)
                     }
                     if item.validation.state == .invalidAccessories {
                         Button("Change Lights") { Task { await store.edit(item) } }
                     } else {
-                        Button(item.alarm.isEnabled ? "Repair" : "Retry Cleanup") {
+                        Button(alarm.isEnabled ? "Repair" : "Retry Cleanup") {
                             Task { await store.repair(item) }
                         }
                     }
                 }
+                .font(.subheadline)
                 .buttonStyle(.bordered)
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+                .tint(Theme.Colors.highlight)
             } else {
-                HStack {
-                    Label("\(item.alarm.durationMinutes) min", systemImage: "sunrise")
-                    Spacer()
-                    if item.alarm.isEnabled {
-                        Label(item.validation.displayText, systemImage: "checkmark.circle")
+                HStack(spacing: 16) {
+                    let count = alarm.selectedAccessoryIdentifiers.count
+                    Label("\(count) \(count == 1 ? "light" : "lights")", systemImage: "lightbulb")
+                    Label(alarm.stepCount == 1 ? "Instant" : "\(alarm.durationMinutes) min", systemImage: "sunrise")
+                    Spacer(minLength: 0)
+                    if alarm.isEnabled {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(item.validation.state == .valid ? Color.mint : Theme.Colors.highlight)
+                                .frame(width: 6, height: 6)
+                            Text(item.validation.displayText)
+                        }
                     } else {
                         Text("Off")
                     }
                 }
-                .font(Theme.Typography.footnote)
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 8)
+        .padding(20)
+        .background(Theme.Colors.panel, in: RoundedRectangle(cornerRadius: 28))
+        .overlay { RoundedRectangle(cornerRadius: 28).stroke(.primary.opacity(0.07), lineWidth: 1) }
         .accessibilityAction(named: "Duplicate") { Task { await store.duplicate(item) } }
         .accessibilityAction(named: "Delete") { store.pendingDeleteItem = item }
     }

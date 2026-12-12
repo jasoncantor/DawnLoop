@@ -56,9 +56,9 @@ struct AccessoryDiscoveryView: View {
             .padding(.vertical, 12)
             .frame(maxWidth: 600)
             .frame(maxWidth: .infinity)
-            .background(.regularMaterial)
+            .background(Theme.Colors.canvas.opacity(0.96))
         }
-        .background(Theme.Gradients.appBackground.ignoresSafeArea())
+        .background(Theme.Colors.canvas.ignoresSafeArea())
         .tint(Theme.Colors.primary)
         .disabled(isUpdating)
         .task { await loadAccessories() }
@@ -149,7 +149,7 @@ struct RoomSection: View {
             // Accessories in room
             VStack(spacing: Theme.Spacing.small) {
                 ForEach(group.accessories) { accessory in
-                    AccessoryRow(accessory: accessory) {
+                    AccessoryRow(accessory: accessory, isSelected: accessory.isSelected) {
                         onToggle(accessory.homeKitIdentifier)
                     }
                 }
@@ -161,74 +161,44 @@ struct RoomSection: View {
 /// Row view for a single accessory
 struct AccessoryRow: View {
     let accessory: AccessoryViewModel
+    let isSelected: Bool
+    var showRoom = false
     let onToggle: () -> Void
     
     var body: some View {
         Button(action: onToggle) {
             HStack(spacing: Theme.Spacing.medium) {
-                // Selection indicator
-                ZStack {
-                    Circle()
-                        .stroke(accessory.isSelected ? Theme.Colors.sunriseOrange : Theme.Colors.textTertiary, lineWidth: 2)
-                        .frame(width: 24, height: 24)
-
-                    if accessory.isSelected {
-                        Circle()
-                            .fill(Theme.Colors.sunriseOrange)
-                            .frame(width: 16, height: 16)
-
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                }
-
-                // Accessory icon
                 Image(systemName: iconForCapability(accessory.capability))
-                    .font(.system(size: 20))
-                    .foregroundStyle(accessory.isSelected ? Theme.Colors.sunriseOrange : Theme.Colors.textSecondary)
-                    .frame(width: 32)
-                
-                // Accessory info
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(accessory.name)
-                        .font(Theme.Typography.body)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                    
-                    Text(accessory.capability.displayName)
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.Colors.textSecondary)
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Theme.Colors.highlight : .secondary)
+                    .frame(width: 44, height: 44)
+                    .background(Color.primary.opacity(0.06), in: Circle())
+                    .shadow(color: Theme.Colors.sunriseOrange.opacity(isSelected ? 0.6 : 0), radius: 9)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(accessory.name).font(.body.weight(.medium))
+                    Text(showRoom ? "\(accessory.roomName) · \(accessory.capability.displayName)" : accessory.capability.displayName)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-                
                 Spacer()
-                
-                // Reachability indicator
                 if !accessory.isReachable {
-                    Image(systemName: "wifi.slash")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.Colors.warning)
+                    Image(systemName: "wifi.slash").foregroundStyle(Theme.Colors.warning)
                 }
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Theme.Colors.highlight : .secondary)
+                    .contentTransition(.symbolEffect(.replace))
             }
-            .padding(Theme.Spacing.medium)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .fill(
-                        accessory.isSelected
-                            ? Theme.Colors.sunriseOrange.opacity(0.10)
-                            : Theme.Colors.elevatedSurface
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .stroke(
-                        accessory.isSelected ? Theme.Colors.sunriseOrange.opacity(0.30) : Theme.Colors.hairline,
-                        lineWidth: 1
-                    )
-            )
+            .padding(16)
+            .background {
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(isSelected ? Theme.Colors.sunriseOrange.opacity(0.13) : Theme.Colors.panel)
+            }
         }
         .buttonStyle(PressableButtonStyle())
+        .accessibilityValue(isSelected ? "Selected" : "Not selected")
     }
-    
+
     private func iconForCapability(_ capability: AccessoryCapability) -> String {
         switch capability {
         case .rgbOnly, .fullColor:

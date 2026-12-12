@@ -6,7 +6,7 @@ struct MainFlowView: View {
         NavigationStack {
             AlarmListView()
         }
-        .tint(Theme.Colors.sunriseOrange)
+        .tint(Theme.Colors.primary)
     }
 }
 

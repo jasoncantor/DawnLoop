@@ -168,7 +168,7 @@ struct HomeAccessBlockerView: View {
         case .permissionDenied:
             return Theme.Colors.sunriseOrange
         default:
-            return Theme.Colors.dawnPurple
+            return Theme.Colors.highlight
         }
     }
     

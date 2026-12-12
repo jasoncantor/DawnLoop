@@ -12,7 +12,7 @@ struct HomeSelectionView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                SetupHeader(title: "Choose Your Home", detail: "Select which Apple Home to use for Light Alarms")
+                SetupHeader(title: "Choose Your Home", detail: "Which Apple Home has your wake-up lights?")
                 if isLoading {
                     ProgressView()
                 } else if let errorMessage {
@@ -37,7 +37,7 @@ struct HomeSelectionView: View {
             .frame(maxWidth: 600)
             .frame(maxWidth: .infinity)
         }
-        .background(Theme.Gradients.appBackground.ignoresSafeArea())
+        .background(Theme.Colors.canvas.ignoresSafeArea())
         .tint(Theme.Colors.primary)
         .task { await loadHomes() }
     }
@@ -72,75 +72,32 @@ struct HomeCard: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: Theme.Spacing.medium) {
-                // Home icon
-                ZStack {
-                    Circle()
-                        .fill(
-                            home.isActive
-                                ? AnyShapeStyle(Theme.Gradients.warmGlow)
-                                : AnyShapeStyle(Theme.Colors.surface)
-                        )
-                        .frame(width: 48, height: 48)
-
-                    Image(systemName: "house.fill")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(home.isActive ? .white : Theme.Colors.textSecondary)
-                }
-                
-                // Home info
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(home.name)
-                        .font(Theme.Typography.bodyBold)
-                        .foregroundStyle(Theme.Colors.textPrimary)
+                Image(systemName: "house.fill")
+                    .font(.title2)
+                    .foregroundStyle(Theme.Colors.highlight)
+                    .frame(width: 48, height: 48)
+                    .background(Theme.Colors.sunriseOrange.opacity(0.12), in: Circle())
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(home.name).font(.headline)
                     if !home.hasConnectedHub {
-                        Text("Home hub offline").font(Theme.Typography.footnote)
+                        Text("Home hub offline").foregroundStyle(Theme.Colors.warning)
+                    } else {
+                        HStack(spacing: 5) {
+                            Text("\(home.roomCount) \(home.roomCount == 1 ? "room" : "rooms")")
+                            Text("·")
+                            Text("\(home.accessoryCount) \(home.accessoryCount == 1 ? "accessory" : "accessories")")
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                     }
-                    
-                    HStack(spacing: Theme.Spacing.small) {
-                        Label("\(home.roomCount) rooms", systemImage: "door.left.hand.closed")
-                            .font(Theme.Typography.caption)
-                        
-                        Text("•")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(Theme.Colors.textTertiary)
-                        
-                        Label("\(home.accessoryCount) accessories", systemImage: "lightbulb.fill")
-                            .font(Theme.Typography.caption)
-                    }
-                    .foregroundStyle(Theme.Colors.textSecondary)
                 }
-                
                 Spacer()
-                
-                // Selection indicator
-                if home.isActive {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundStyle(Theme.Colors.primary)
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.Colors.textTertiary)
-                }
+                Image(systemName: home.isActive ? "checkmark.circle.fill" : "chevron.right")
+                    .font(home.isActive ? .title2 : .footnote.bold())
+                    .foregroundStyle(home.isActive ? Theme.Colors.highlight : .secondary)
             }
-            .padding(Theme.Spacing.large)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.large)
-                    .fill(Theme.Colors.elevatedSurface)
-                    .shadow(
-                        color: home.isActive ? Theme.Colors.sunriseOrange.opacity(0.18) : Color.black.opacity(0.05),
-                        radius: home.isActive ? 10 : 4,
-                        x: 0,
-                        y: home.isActive ? 5 : 2
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.large)
-                    .stroke(
-                        home.isActive ? Theme.Colors.sunriseOrange.opacity(0.35) : Theme.Colors.hairline,
-                        lineWidth: home.isActive ? 1.5 : 1
-                    )
-            )
+            .padding(18)
+            .background(Theme.Colors.panel, in: RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(PressableButtonStyle())
     }
