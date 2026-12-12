@@ -649,7 +649,7 @@ final class AlarmEditorState {
             capabilities: capabilities,
             schedule: repeatSchedule,
             now: now
-        )
+        )?.preview
     }
 
     /// Clears the current preview

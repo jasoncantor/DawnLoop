@@ -346,21 +346,18 @@ final class AutomationGenerationService {
 
         // One binding (and HomeKit trigger) per step. Repeating schedules carry the full
         // weekday set on each trigger's recurrence instead of duplicating triggers per day.
-        guard let planned = WakeAlarmStepPlanner.scheduledPlan(
+        guard let (plan, stepNumbers) = WakeAlarmStepPlanner.scheduledPlan(
             for: alarm,
             capabilities: accessories.map(\.capability),
             schedule: schedule,
             now: now
-        )?.steps, let wakeStep = planned.last else { return [] }
+        ), let wakeStep = plan.steps.last else { return [] }
 
         let calendar = Calendar.current
         let roundedWakeDate = wakeStep.timestamp.roundedToMinute()
         var bindings: [ExpectedAutomationBinding] = []
 
-        // The planner can omit elapsed steps. Keep the original HomeKit identities.
-        let firstStepNumber = alarm.stepCount - planned.count
-        for (index, step) in planned.enumerated() {
-            let stepNumber = firstStepNumber + index
+        for (stepNumber, step) in zip(stepNumbers, plan.steps) {
             let roundedStepDate = step.timestamp.roundedToMinute()
             let relativeOffsetMinutes = Int(roundedStepDate.timeIntervalSince(roundedWakeDate) / 60)
 

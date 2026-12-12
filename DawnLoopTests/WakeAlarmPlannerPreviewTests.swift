@@ -48,6 +48,21 @@ final class WakeAlarmPlannerPreviewTests: XCTestCase {
         ]
     }
 
+    func testFallBackKeepsOriginalStepNumbersWhenInteriorClockTimesHavePassed() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let wake = try XCTUnwrap(calendar.date(from: DateComponents(
+            year: 2026, month: 11, day: 1, hour: 2, minute: 10
+        )))
+        let alarm = WakeAlarm(name: "Fall back", wakeTimeSeconds: 7800, durationMinutes: 90, stepCount: 10)
+        let plan = WakeAlarmStepPlanner.planSteps(
+            for: alarm, capabilities: [.brightnessOnly], stepCount: 10, wakeTime: wake
+        )
+        // At the first 1:30, the 1:40 and 1:50 steps still have their original IDs.
+        let now = wake.addingTimeInterval(-100 * 60)
+        XCTAssertEqual(plan.futureStepNumbers(after: now, calendar: calendar), [0, 1, 6, 7, 8, 9])
+    }
+
     // MARK: - VAL-ALARM-003: Gradient curve changes the preview plan
 
     func testGradientCurve_Linear_AndEaseIn_ShareWallClockStepTimes_DifferInBrightness() {

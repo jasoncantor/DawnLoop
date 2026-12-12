@@ -203,7 +203,7 @@ struct WakeAlarmStepPlanner {
         capabilities: [AccessoryCapability],
         schedule: WeekdaySchedule,
         now: Date
-    ) -> CapabilityAwarePlan? {
+    ) -> (preview: CapabilityAwarePlan, stepNumbers: [Int])? {
         let wakeTime: Date
         if alarm.timeReference == .clock {
             let record = WakeAlarmSchedule(alarmId: alarm.id, weekdaySchedule: schedule)
@@ -217,10 +217,12 @@ struct WakeAlarmStepPlanner {
         var plan = planSteps(
             for: alarm, capabilities: capabilities, stepCount: alarm.stepCount, wakeTime: wakeTime
         )
-        if alarm.timeReference == .clock && !schedule.isRepeating {
-            plan.steps.removeAll { $0.timestamp.roundedToMinute() <= now }
+        guard alarm.timeReference == .clock && !schedule.isRepeating else {
+            return (plan, Array(plan.steps.indices))
         }
-        return plan
+        let stepNumbers = plan.futureStepNumbers(after: now)
+        plan.steps = stepNumbers.map { plan.steps[$0] }
+        return (plan, stepNumbers)
     }
 
     /// Plan steps with capability-aware degradation
@@ -358,6 +360,12 @@ struct CapabilityAwarePlan: Equatable, Sendable {
     let brightnessOnlyCount: Int
     let tunableWhiteCount: Int
     let fullColorCount: Int
+
+    /// HomeKit matches local clock components. During the repeated hour in fall,
+    /// an elapsed clock time can occur in the middle of the original ramp.
+    func futureStepNumbers(after now: Date, calendar: Calendar = .current) -> [Int] {
+        steps.indices.filter { steps[$0].timestamp.roundedToMinute(calendar: calendar) > now }
+    }
 
     var totalAccessoryCount: Int {
         brightnessOnlyCount + tunableWhiteCount + fullColorCount
