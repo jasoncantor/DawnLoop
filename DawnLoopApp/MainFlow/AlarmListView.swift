@@ -548,6 +548,7 @@ struct AlarmListView: View {
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: AlarmListStore?
+    @State private var scrollDistance: CGFloat = 0
 
     var body: some View {
         Group {
@@ -581,7 +582,7 @@ struct AlarmListView: View {
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
             } else {
-                WakeSummary(store: store)
+                WakeSummary(store: store, scrollDistance: scrollDistance)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -621,6 +622,24 @@ struct AlarmListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            let distance = geometry.contentOffset.y + geometry.contentInsets.top
+            return min(WakeSummary.minimumHeight, distance)
+        } action: { _, distance in
+            scrollDistance = distance
+        }
+        .overlay(alignment: .top) {
+            // Blend the rows into the toolbar only after the wake heading collapses.
+            VStack(spacing: 0) {
+                Theme.Colors.canvas.frame(height: 1)
+                    .background(Theme.Colors.canvas, ignoresSafeAreaEdges: .top)
+                LinearGradient(colors: [Theme.Colors.canvas, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 32)
+            }
+            .opacity(min(1, max(0, (scrollDistance - 170) / 80)))
+            .allowsHitTesting(false)
+        }
         .background(Theme.Colors.canvas.ignoresSafeArea())
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationTitle("DawnLoop")
@@ -764,7 +783,9 @@ private struct HomeLink: View {
 }
 
 private struct WakeSummary: View {
+    static let minimumHeight: CGFloat = 418
     let store: AlarmListStore
+    let scrollDistance: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -797,6 +818,7 @@ private struct WakeSummary: View {
                     }
                 }
                 .shadow(color: Theme.Colors.canvas.opacity(0.35), radius: 8, y: 3)
+                .modifier(WakeHeadingScroll(distance: scrollDistance))
                 Spacer(minLength: 154)
                 RampSummary(item: item)
             } else {
@@ -811,11 +833,13 @@ private struct WakeSummary: View {
         .padding(.horizontal, 26)
         .padding(.top, 30)
         .padding(.bottom, 20)
-        .frame(maxWidth: .infinity, minHeight: store.items.isEmpty ? 555 : 418)
+        .frame(maxWidth: .infinity, minHeight: store.items.isEmpty ? 555 : Self.minimumHeight)
         .background {
             MorningSky()
-                .padding(.top, -140)
+                // Anchor the sky behind the toolbar, including during pull-down bounce.
+                .padding(.top, -140 + scrollDistance)
                 .padding(.bottom, -60)
+                .opacity(min(1, (Self.minimumHeight - scrollDistance) / 180))
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: store.nextAlarm?.id)
     }
@@ -831,9 +855,26 @@ private struct WakeSummary: View {
                 .frame(maxWidth: 285)
         }
         .multilineTextAlignment(.center)
+        .modifier(WakeHeadingScroll(distance: scrollDistance))
         .padding(.top, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.bottom, 200)
+    }
+}
+
+/// Let the list move faster than the heading, then fade the heading before
+/// the brightness chart or alarm controls reach it.
+private struct WakeHeadingScroll: ViewModifier {
+    let distance: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let limit: CGFloat = reduceMotion ? 150 : 200
+        let travel = min(max(0, distance), limit)
+        content
+            .scaleEffect(reduceMotion ? 1 : 1 - travel / 650, anchor: .top)
+            .opacity(min(1, (limit - travel) / 50))
+            .offset(y: travel * 0.88)
     }
 }
 
