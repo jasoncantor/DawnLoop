@@ -162,6 +162,31 @@ final class AlarmEditorValidationUITests: XCTestCase {
         XCTAssertEqual(app.buttons["Tuesday"].value as? String, "Not selected")
     }
 
+    func testAdaptiveLightingPersistsWhenReopeningAlarm() throws {
+        let app = launchConfiguredApp()
+        createAlarm(named: "Daybreak", in: app)
+        let alarm = app.staticTexts["Daybreak"]
+        alarm.tap()
+        let picker = app.buttons["alarmColorMode"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        app.swipeUp()
+        picker.tap()
+        app.buttons["Adaptive Lighting"].tap()
+        app.swipeUp()
+        let guidance = app.staticTexts["Follow Apple Home"]
+        XCTAssertTrue(guidance.waitForExistence(timeout: 5))
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Adaptive Lighting"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.buttons["Save"].tap()
+        XCTAssertTrue(alarm.waitForExistence(timeout: 5))
+        alarm.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        app.swipeUp()
+        XCTAssertTrue(guidance.waitForExistence(timeout: 5))
+    }
+
     func testEditAlarmFlow() throws {
         let app = launchConfiguredApp()
         createAlarm(named: "Morning Glow", in: app)

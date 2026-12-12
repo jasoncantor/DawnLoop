@@ -346,37 +346,20 @@ final class AutomationGenerationService {
 
         // One binding (and HomeKit trigger) per step. Repeating schedules carry the full
         // weekday set on each trigger's recurrence instead of duplicating triggers per day.
-        let resolvedWakeDate: Date?
-        if alarm.timeReference == .clock {
-            resolvedWakeDate = nextWakeDate(for: alarm, schedule: schedule, weekday: nil, after: now)
-        } else {
-            resolvedWakeDate = alarm.wakeTimeDate()
-        }
-
-        guard let resolvedWakeDate else {
-            return []
-        }
-
-        let planned = WakeAlarmStepPlanner.planSteps(
+        guard let (plan, stepNumbers) = WakeAlarmStepPlanner.scheduledPlan(
             for: alarm,
             capabilities: accessories.map(\.capability),
-            stepCount: alarm.stepCount,
-            wakeTime: resolvedWakeDate
-        ).steps
+            schedule: schedule,
+            now: now
+        ), let wakeStep = plan.steps.last else { return [] }
 
         let calendar = Calendar.current
-        let roundedWakeDate = resolvedWakeDate.roundedToMinute()
+        let roundedWakeDate = wakeStep.timestamp.roundedToMinute()
         var bindings: [ExpectedAutomationBinding] = []
 
-        for (stepNumber, step) in planned.enumerated() {
+        for (stepNumber, step) in zip(stepNumbers, plan.steps) {
             let roundedStepDate = step.timestamp.roundedToMinute()
             let relativeOffsetMinutes = Int(roundedStepDate.timeIntervalSince(roundedWakeDate) / 60)
-
-            // A one-shot calendar trigger whose fire time already passed would next match
-            // its month/day components a year out, so drop steps that are already behind us.
-            if alarm.timeReference == .clock, !schedule.isRepeating, roundedStepDate <= now {
-                continue
-            }
 
             let weekdays = recurrenceWeekdays(
                 for: alarm,
@@ -548,16 +531,6 @@ final class AutomationGenerationService {
         return bindings.count - removableBindings.count
     }
 
-    private func nextWakeDate(
-        for alarm: WakeAlarm,
-        schedule: WeekdaySchedule,
-        weekday: Int?,
-        after date: Date = Date()
-    ) -> Date? {
-        let record = WakeAlarmSchedule(alarmId: alarm.id, weekdaySchedule: schedule)
-        return record.nextOccurrence(after: date, alarm: alarm, coordinate: nil, restrictedToWeekday: weekday)
-    }
-
     private func triggerSchedule(
         for alarm: WakeAlarm,
         weekdays: [Int]?,
@@ -640,15 +613,5 @@ enum AutomationGenerationError: LocalizedError {
         case .cleanupIncomplete:
             return "Some lights may still turn on. Check Apple Home access, then retry cleanup."
         }
-    }
-}
-
-private extension Date {
-    /// Rounds to the nearest whole minute so trigger times stay as close as possible
-    /// to the canonical step plan instead of always firing early.
-    func roundedToMinute(calendar: Calendar = .current) -> Date {
-        let reference = addingTimeInterval(30)
-        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: reference)
-        return calendar.date(from: components) ?? self
     }
 }

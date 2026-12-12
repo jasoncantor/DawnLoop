@@ -176,9 +176,9 @@ struct AlarmEditorView: View {
                     LightRamp(steps: state.previewSteps)
                         .frame(height: 94)
                     HStack {
-                        if state.stepCount > 1 {
+                        if state.previewSteps.count > 1 {
                             if state.timeReference == .clock {
-                                Text("\(first.timestamp, style: .time) · \(first.brightness)%")
+                                Text("\(first.timestamp.roundedToMinute(), style: .time) · \(first.brightness)%")
                             } else {
                                 Text("\(state.durationMinutes) min early · \(first.brightness)%")
                             }
@@ -220,15 +220,17 @@ struct AlarmEditorView: View {
             if let error = state.validation.durationError {
                 ValidationErrorMessage(message: error)
             }
-            EditorSliderRow(
-                title: "Start Brightness",
-                valueText: "\(state.startBrightness)%",
-                value: .init(
-                    get: { Double(state.startBrightness) },
-                    set: { state.startBrightness = Int($0) }
-                ),
-                bounds: 0...100
-            )
+            if state.stepCount > 1 {
+                EditorSliderRow(
+                    title: "Start Brightness",
+                    valueText: "\(state.startBrightness)%",
+                    value: .init(
+                        get: { Double(state.startBrightness) },
+                        set: { state.startBrightness = Int($0) }
+                    ),
+                    bounds: 0...100
+                )
+            }
 
             EditorSliderRow(
                 title: "Target Brightness",
@@ -281,6 +283,31 @@ struct AlarmEditorView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .accessibilityIdentifier("alarmColorMode")
+            }
+            if state.colorMode == .adaptiveLighting {
+                if !state.selectedAccessoryIds.isEmpty && !state.canShowColorTemperature {
+                    EditorCallout(
+                        message: "These lights only receive brightness changes. Choose a light with adjustable warmth to use Adaptive Lighting.",
+                        systemImage: "info.circle",
+                        tint: Theme.Colors.textSecondary
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Follow Apple Home", systemImage: "sun.max.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.Colors.highlight)
+                        Text("Turn on Adaptive Lighting for each supported light in the Home app. Apple Home adjusts warmth throughout the day as DawnLoop raises brightness.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("[Set up Adaptive Lighting](https://support.apple.com/guide/iphone/control-accessories-iph0a717a8fd/ios)")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(Theme.Colors.panel, in: RoundedRectangle(cornerRadius: 18))
+                }
             }
             // Color temperature controls - only show if capability supports it (VAL-ALARM-002)
             if state.colorMode == .colorTemperature && state.canShowColorTemperature {
@@ -472,6 +499,9 @@ private struct WakeScheduleControls: View {
                 }
             }
             .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: state.repeatSchedule)
+            if let error = state.validation.repeatError {
+                ValidationErrorMessage(message: error)
+            }
         }
         .padding(.top, 12)
     }
@@ -554,6 +584,8 @@ private struct EditorCallout: View {
 
 private struct PreviewRefreshState: Equatable {
     let alarmName: String
+    let repeatPreset: AlarmRepeatPreset
+    let repeatSchedule: WeekdaySchedule
     let wakeTime: Date
     let timeReference: AlarmTimeReference
     let timeOffsetMinutes: Int
@@ -571,6 +603,8 @@ private struct PreviewRefreshState: Equatable {
     @MainActor
     init(state: AlarmEditorState) {
         alarmName = state.alarmName
+        repeatPreset = state.repeatPreset
+        repeatSchedule = state.repeatSchedule
         wakeTime = state.wakeTime
         timeReference = state.timeReference
         timeOffsetMinutes = state.timeOffsetMinutes

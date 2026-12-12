@@ -183,17 +183,49 @@ struct WakeAlarmStepPlanner {
     static func planSteps(
         for alarm: WakeAlarm, stepCount: Int = defaultStepCount, wakeTime: Date? = nil
     ) -> [WakeAlarmStep] {
+        // Home manages Adaptive Lighting. A manual color write can turn it
+        // off, even when it came from an older alarm configuration.
+        let leaveColorAlone = alarm.colorMode == .adaptiveLighting || alarm.colorMode == .brightnessOnly
         return planSteps(
             wakeTime: wakeTime ?? alarm.wakeTimeDate(),
             durationMinutes: alarm.durationMinutes,
             curve: alarm.gradientCurve,
             startBrightness: alarm.startBrightness,
             targetBrightness: alarm.targetBrightness,
-            targetColorTemperature: alarm.targetColorTemperature,
-            targetHue: alarm.targetHue,
-            targetSaturation: alarm.targetSaturation,
+            targetColorTemperature: leaveColorAlone ? nil : alarm.targetColorTemperature,
+            targetHue: leaveColorAlone ? nil : alarm.targetHue,
+            targetSaturation: leaveColorAlone ? nil : alarm.targetSaturation,
             stepCount: stepCount
         )
+    }
+
+    /// Preview and HomeKit both keep the original brightness curve when a one-time
+    /// clock alarm is saved mid-ramp. Past steps are omitted after minute rounding.
+    static func scheduledPlan(
+        for alarm: WakeAlarm,
+        capabilities: [AccessoryCapability],
+        schedule: WeekdaySchedule,
+        now: Date
+    ) -> (preview: CapabilityAwarePlan, stepNumbers: [Int])? {
+        let wakeTime: Date
+        if alarm.timeReference == .clock {
+            let record = WakeAlarmSchedule(alarmId: alarm.id, weekdaySchedule: schedule)
+            guard let date = record.nextOccurrence(after: now, wakeTimeSeconds: alarm.wakeTimeSeconds)
+            else { return nil }
+            wakeTime = date
+        } else {
+            wakeTime = alarm.wakeTimeDate(baseDate: now)
+        }
+
+        var plan = planSteps(
+            for: alarm, capabilities: capabilities, stepCount: alarm.stepCount, wakeTime: wakeTime
+        )
+        guard alarm.timeReference == .clock && !schedule.isRepeating else {
+            return (plan, Array(plan.steps.indices))
+        }
+        let stepNumbers = plan.futureStepNumbers(after: now)
+        plan.steps = stepNumbers.map { plan.steps[$0] }
+        return (plan, stepNumbers)
     }
 
     /// Plan steps with capability-aware degradation
@@ -216,16 +248,8 @@ struct WakeAlarmStepPlanner {
         let degradation: PlanDegradation
 
         switch alarm.colorMode {
-        case .brightnessOnly:
-            adjustedSteps = fullPlan.map { step in
-                WakeAlarmStep(
-                    timestamp: step.timestamp,
-                    brightness: step.brightness,
-                    colorTemperature: nil,
-                    hue: nil,
-                    saturation: nil
-                )
-            }
+        case .brightnessOnly, .adaptiveLighting:
+            adjustedSteps = fullPlan
             degradation = .none
 
         case .colorTemperature:
@@ -326,11 +350,17 @@ enum PlanDegradation: Equatable, Sendable {
 
 /// A capability-aware step plan with degradation information
 struct CapabilityAwarePlan: Equatable, Sendable {
-    let steps: [WakeAlarmStep]
+    var steps: [WakeAlarmStep]
     let degradation: PlanDegradation
     let brightnessOnlyCount: Int
     let tunableWhiteCount: Int
     let fullColorCount: Int
+
+    /// HomeKit matches local clock components. During the repeated hour in fall,
+    /// an elapsed clock time can occur in the middle of the original ramp.
+    func futureStepNumbers(after now: Date, calendar: Calendar = .current) -> [Int] {
+        steps.indices.filter { steps[$0].timestamp.roundedToMinute(calendar: calendar) > now }
+    }
 
     var totalAccessoryCount: Int {
         brightnessOnlyCount + tunableWhiteCount + fullColorCount
