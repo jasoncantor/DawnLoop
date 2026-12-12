@@ -64,11 +64,7 @@ final class AutomationRepairService {
         schedule: WeekdaySchedule?,
         now: Date = Date()
     ) async -> ValidationStateSummary? {
-        guard
-            alarm.isEnabled,
-            alarm.timeReference == .clock,
-            !(schedule ?? .never).isRepeating
-        else {
+        guard alarm.isEnabled, !(schedule ?? .never).isRepeating else {
             return nil
         }
 
@@ -78,18 +74,23 @@ final class AutomationRepairService {
         descriptor.predicate = #Predicate { $0.alarmId == alarmID }
         let bindings = (try? context.fetch(descriptor)) ?? []
 
-        let scheduledTimes = bindings.compactMap(\.scheduledTime)
-        guard !scheduledTimes.isEmpty, let lastFire = scheduledTimes.max(), lastFire < now else {
-            return nil
+        if alarm.isSolarBased {
+            // Solar triggers have no absolute fire date. Only retire a complete set
+            // of disabled execute-once steps from the current alarm revision.
+            let ids = Set(bindings.compactMap(\.triggerIdentifier))
+            guard let homeID = alarm.homeIdentifier,
+                  bindings.count == alarm.stepCount, ids.count == alarm.stepCount,
+                  Set(bindings.map(\.stepNumber)) == Set(0..<alarm.stepCount),
+                  bindings.allSatisfy({ ($0.lastVerifiedAt ?? $0.createdAt) >= alarm.updatedAt }),
+                  await homeKitController.areSolarOneShotsDisabled(in: homeID, triggerIDs: ids)
+            else { return nil }
+        } else {
+            // An edit after the last fire means stale bindings from a previous run.
+            guard let lastFire = bindings.compactMap(\.scheduledTime).max(),
+                  lastFire < now, alarm.updatedAt <= lastFire else { return nil }
         }
 
-        // If the alarm was edited or toggled after those steps fired, the bindings are
-        // stale leftovers of a pending re-sync, not proof the alarm is finished -
-        // disabling here would turn off an alarm the user just rescheduled.
-        guard alarm.updatedAt <= lastFire else {
-            return nil
-        }
-
+        guard !Task.isCancelled else { return nil }
         do {
             try await alarmRepository.setAlarmEnabled(alarm, enabled: false)
             try await generationService.removeAutomations(for: alarm)

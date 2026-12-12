@@ -388,6 +388,33 @@ final class AutomationServicesTests: XCTestCase {
         )
     }
 
+    func testRepairDoesNotRearmCompletedSolarOneShot() async throws {
+        let homeID = "test-home-uuid-001"
+        let alarm = WakeAlarm(
+            name: "Dawn", wakeTimeSeconds: 7 * 3600, timeReference: .sunrise,
+            selectedAccessoryIdentifiers: ["test-accessory-living-room-001"], homeIdentifier: homeID
+        )
+        try await repository.saveAlarm(alarm, schedule: .never)
+        try await generationService.syncAlarm(alarm, schedule: .never)
+        let triggers = controller.storedTriggers(for: homeID)
+        XCTAssertEqual(triggers.count, alarm.stepCount)
+        for trigger in triggers {
+            _ = try await controller.upsertScheduledTrigger(
+                homeIdentifier: homeID, identifier: trigger.identifier, name: trigger.name,
+                schedule: trigger.schedule, actionSetIdentifier: trigger.actionSetIdentifier,
+                requiredOnAccessoryIdentifiers: [], isEnabled: false
+            )
+        }
+        let writes = controller.upsertScheduledTriggerCallCount
+        let stored = await repository.fetchAlarm(byId: alarm.id)
+        let result = try await repairService.repairAlarm(XCTUnwrap(stored), schedule: .never)
+        let finished = await repository.fetchAlarm(byId: alarm.id)
+        XCTAssertEqual(result.state, .valid)
+        XCTAssertEqual(finished?.isEnabled, false)
+        XCTAssertEqual(controller.upsertScheduledTriggerCallCount, writes)
+        XCTAssertTrue(controller.storedTriggers(for: homeID).isEmpty)
+    }
+
     func testValidateAlarm_FiredOneShot_DisablesItself() async throws {
         let alarm = WakeAlarm(
             name: "One Time Alarm",

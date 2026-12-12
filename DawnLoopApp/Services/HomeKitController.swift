@@ -75,6 +75,7 @@ protocol HomeKitControllerProtocol: AnyObject {
     func ensureLoaded() async
     func homes() async -> [HomeSnapshot]
     func accessories(in homeIdentifier: String) async -> [AccessorySnapshot]
+    func areSolarOneShotsDisabled(in homeIdentifier: String, triggerIDs: Set<String>) async -> Bool
     func matchesAutomation(
         in homeIdentifier: String, binding: AutomationBinding, expected: ExpectedAutomationBinding
     ) async -> Bool
@@ -166,6 +167,18 @@ final class HomeKitController: NSObject, HomeKitControllerProtocol {
                 capability: AccessoryCapabilityDetector.detectCapability(for: accessory),
                 isReachable: accessory.isReachable
             )
+        }
+    }
+
+    func areSolarOneShotsDisabled(in homeIdentifier: String, triggerIDs: Set<String>) async -> Bool {
+        await ensureLoaded()
+        guard authorizationStatus().contains(.authorized), let home = home(with: homeIdentifier) else {
+            return false
+        }
+        return !triggerIDs.isEmpty && triggerIDs.allSatisfy { id in
+            guard let trigger = existingTrigger(with: id, in: home) as? HMEventTrigger else { return false }
+            return trigger.executeOnce && !trigger.isEnabled && trigger.events.count == 1
+                && trigger.events.first is HMSignificantTimeEvent
         }
     }
 
@@ -772,6 +785,18 @@ final class MockHomeKitController: HomeKitControllerProtocol {
 
     func accessories(in homeIdentifier: String) async -> [AccessorySnapshot] {
         storedAccessories[homeIdentifier] ?? []
+    }
+
+    func areSolarOneShotsDisabled(in homeIdentifier: String, triggerIDs: Set<String>) async -> Bool {
+        guard status.contains(.authorized), storedHomes.contains(where: { $0.id == homeIdentifier }) else {
+            return false
+        }
+        return !triggerIDs.isEmpty && triggerIDs.allSatisfy { id in
+            guard let trigger = triggers[homeIdentifier]?[id], case .significant = trigger.schedule else {
+                return false
+            }
+            return trigger.executeOnce && !trigger.isEnabled
+        }
     }
 
     func matchesAutomation(
