@@ -42,9 +42,9 @@ final class AlarmListStore {
     }
 
     func refresh() async {
-        cancelBackgroundValidation()
         let runID = UUID()
-        refreshID = runID
+        await cancelBackgroundValidation(nextRefreshID: runID)
+        guard refreshID == runID else { return }
         isLoading = items.isEmpty
         defer {
             if refreshID == runID { isLoading = false }
@@ -177,11 +177,14 @@ final class AlarmListStore {
         }
     }
 
-    private func cancelBackgroundValidation() {
-        refreshID = nil
+    private func cancelBackgroundValidation(nextRefreshID: UUID? = nil) async {
+        refreshID = nextRefreshID
         validationTask?.cancel()
         validationRunID = nil
         isValidating = false
+        // A fired one-shot may already be removing HomeKit objects. Cancellation
+        // cannot stop those callbacks, so wait before reusing any bindings.
+        await validationTask?.value
     }
 
     private func replaceItem(_ updatedItem: AlarmListItem) {
@@ -231,9 +234,14 @@ final class AlarmListStore {
     }
 
     func startSetupFlow() {
-        cancelBackgroundValidation()
-        environment.homeAccessState.readiness = .unknown
-        environment.onboardingState.startHomeAccessFlow()
+        Task {
+            guard !isBusy else { return }
+            let runID = UUID()
+            await cancelBackgroundValidation(nextRefreshID: runID)
+            guard refreshID == runID else { return }
+            environment.homeAccessState.readiness = .unknown
+            environment.onboardingState.startHomeAccessFlow()
+        }
     }
 
     func startCreate() async {
@@ -287,14 +295,14 @@ final class AlarmListStore {
             return
         }
 
-        cancelBackgroundValidation()
+        isSavingEditor = true
+        await cancelBackgroundValidation()
 
         if alarm.isSolarBased {
             environment.currentLocationService.requestAuthorizationIfNeeded()
         }
 
         alarm.homeIdentifier = homeIdentifier
-        isSavingEditor = true
         saveProgress = 0.05
         saveProgressMessage = "Saving alarm details"
         defer {
@@ -366,16 +374,16 @@ final class AlarmListStore {
         busyAlarmID = item.id
         defer { busyAlarmID = nil }
 
-        // Stop in-flight background validation: it could observe the half-toggled
-        // state (e.g. re-enabled alarm with stale fired bindings) and act on it.
-        cancelBackgroundValidation()
+        // Honor the button the user tapped even if cleanup just turned the alarm off.
+        let shouldEnable = !item.alarm.isEnabled
+        await cancelBackgroundValidation()
 
         guard let alarm = await environment.alarmRepository.fetchAlarm(byId: item.id) else {
             return
         }
 
         do {
-            try await environment.alarmRepository.setAlarmEnabled(alarm, enabled: !alarm.isEnabled)
+            try await environment.alarmRepository.setAlarmEnabled(alarm, enabled: shouldEnable)
             let updated = await environment.alarmRepository.fetchAlarm(byId: item.id) ?? alarm
             let schedule = await environment.alarmRepository.fetchSchedule(for: item.id)
             let scheduleValue = schedule?.weekdaySchedule
@@ -421,7 +429,7 @@ final class AlarmListStore {
         guard !isBusy else { return }
         busyAlarmID = item.id
         defer { busyAlarmID = nil }
-        cancelBackgroundValidation()
+        await cancelBackgroundValidation()
         do {
             if let alarm = await environment.alarmRepository.fetchAlarm(byId: item.id) {
                 try await environment.alarmRepository.setAlarmEnabled(alarm, enabled: false)
@@ -438,7 +446,7 @@ final class AlarmListStore {
         guard !isBusy else { return }
         busyAlarmID = item.id
         defer { busyAlarmID = nil }
-        cancelBackgroundValidation()
+        await cancelBackgroundValidation()
         guard let alarm = await environment.alarmRepository.fetchAlarm(byId: item.id) else {
             return
         }
@@ -461,7 +469,7 @@ final class AlarmListStore {
         }
 
         isResettingHomeKit = true
-        cancelBackgroundValidation()
+        await cancelBackgroundValidation()
         defer { isResettingHomeKit = false }
 
         do {
@@ -537,8 +545,11 @@ struct AlarmListView: View {
             await configured.refresh()
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, let store, !store.isBusy, !store.showingEditor else { return }
-            Task { await store.refresh() }
+            guard phase == .active, let store else { return }
+            Task {
+                guard !store.isBusy, !store.showingEditor else { return }
+                await store.refresh()
+            }
         }
     }
 
