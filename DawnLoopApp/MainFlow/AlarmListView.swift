@@ -89,14 +89,8 @@ final class AlarmListStore {
             let schedule = scheduleRecord?.weekdaySchedule ?? .never
             schedulesByAlarmId[alarm.id] = schedule
 
-            loadedItems.append(
-                AlarmListItem(
-                    alarm: alarm,
-                    schedule: schedule,
-                    validation: await storedValidationSummary(for: alarm),
-                    nextRunDate: nextRunDate(for: alarm, schedule: schedule, coordinate: solarCoordinate)
-                )
-            )
+            let validation = await storedValidationSummary(for: alarm)
+            loadedItems.append(await listItem(for: alarm, schedule: schedule, validation: validation))
         }
 
         guard refreshID == runID else { return }
@@ -153,22 +147,9 @@ final class AlarmListStore {
                 // Validation can change the alarm itself (e.g. a finished one-time
                 // alarm turns itself off), so re-fetch before updating the row.
                 let displayAlarm = await self.environment.alarmRepository.fetchAlarm(byId: alarm.id) ?? currentAlarm
-                guard !Task.isCancelled, self.validationRunID == runID else {
-                    return
-                }
-
-                self.replaceItem(
-                    AlarmListItem(
-                        alarm: displayAlarm,
-                        schedule: schedule,
-                        validation: validation,
-                        nextRunDate: self.nextRunDate(
-                            for: displayAlarm,
-                            schedule: schedule,
-                            coordinate: self.solarCoordinate
-                        )
-                    )
-                )
+                let item = await self.listItem(for: displayAlarm, schedule: schedule, validation: validation)
+                guard !Task.isCancelled, self.validationRunID == runID else { return }
+                self.replaceItem(item)
             }
 
             guard self.validationRunID == runID else { return }
@@ -185,6 +166,25 @@ final class AlarmListStore {
         // A fired one-shot may already be removing HomeKit objects. Cancellation
         // cannot stop those callbacks, so wait before reusing any bindings.
         await validationTask?.value
+    }
+
+    private func listItem(
+        for alarm: WakeAlarm,
+        schedule: WeekdaySchedule,
+        validation: ValidationStateSummary
+    ) async -> AlarmListItem {
+        let date = nextRunDate(for: alarm, schedule: schedule, coordinate: solarCoordinate)
+        let steps: [WakeAlarmStep]
+        if !alarm.isEnabled || validation.state != .valid {
+            steps = []
+        } else if alarm.timeReference == .clock && !schedule.isRepeating {
+            steps = await environment.automationBindingService.scheduledClockSteps(for: alarm.id)
+        } else {
+            steps = WakeAlarmStepPlanner.planSteps(for: alarm, stepCount: alarm.stepCount, wakeTime: date)
+        }
+        return AlarmListItem(
+            alarm: alarm, schedule: schedule, validation: validation, nextRunDate: date, steps: steps
+        )
     }
 
     private func replaceItem(_ updatedItem: AlarmListItem) {
@@ -532,6 +532,14 @@ struct AlarmListItem: Identifiable {
     let schedule: WeekdaySchedule
     let validation: ValidationStateSummary
     let nextRunDate: Date?
+    let steps: [WakeAlarmStep]
+
+    var rampMinutes: Int {
+        guard let first = steps.first, let last = steps.last else {
+            return alarm.stepCount == 1 ? 0 : alarm.durationMinutes
+        }
+        return Int((last.timestamp.timeIntervalSince(first.timestamp) / 60).rounded())
+    }
 
     var id: UUID { alarm.id }
 }
@@ -834,10 +842,8 @@ private struct RampSummary: View {
 
     var body: some View {
         let alarm = item.alarm
-        let steps = WakeAlarmStepPlanner.planSteps(
-            for: alarm, stepCount: alarm.stepCount, wakeTime: item.nextRunDate
-        )
-        if alarm.stepCount > 1 {
+        let steps = item.steps
+        if steps.count > 1 {
             HStack(alignment: .center, spacing: 18) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
@@ -849,7 +855,7 @@ private struct RampSummary: View {
                     if item.nextRunDate != nil, let start = steps.first?.timestamp {
                         Text(start, style: .time)
                     } else {
-                        Text("\(alarm.durationMinutes) min early")
+                        Text("\(item.rampMinutes) min early")
                     }
                 }
                 LightRamp(steps: steps)
@@ -866,8 +872,8 @@ private struct RampSummary: View {
             }
             .font(.system(.title3, design: .rounded, weight: .semibold))
             .accessibilityElement(children: .combine)
-            .accessibilityHint("Gradually brightens over \(alarm.durationMinutes) minutes")
-        } else {
+            .accessibilityHint("Gradually brightens over \(item.rampMinutes) minutes")
+        } else if steps.count == 1 {
             Label("\(alarm.targetBrightness)% at wake-up", systemImage: "sun.max.fill")
                 .font(.headline)
         }
@@ -949,7 +955,7 @@ private struct AlarmRow: View {
                 HStack(spacing: 16) {
                     let count = alarm.selectedAccessoryIdentifiers.count
                     Label("\(count) \(count == 1 ? "light" : "lights")", systemImage: "lightbulb")
-                    Label(alarm.stepCount == 1 ? "Instant" : "\(alarm.durationMinutes) min", systemImage: "sunrise")
+                    Label(item.rampMinutes == 0 ? "Instant" : "\(item.rampMinutes) min", systemImage: "sunrise")
                     Spacer(minLength: 0)
                     if alarm.isEnabled {
                         HStack(spacing: 6) {

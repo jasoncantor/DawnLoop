@@ -69,6 +69,36 @@ final class AutomationServicesTests: XCTestCase {
         XCTAssertFalse(controller.storedTriggers(for: "test-home-uuid-001").isEmpty)
     }
 
+    func testOneShotChartUsesOnlyStepsScheduledAfterSavingMidRamp() async throws {
+        let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(
+            year: 2026, month: 2, day: 10, hour: 6, minute: 45
+        )))
+        let alarm = WakeAlarm(name: "Late start", wakeTimeSeconds: 7 * 3600, durationMinutes: 30, stepCount: 4)
+        let planned = generationService.expectedBindings(
+            for: alarm, schedule: .never, accessories: [], now: now
+        )
+        XCTAssertEqual(planned.map(\.stepNumber), [2, 3])
+        let context = ModelContext(modelContainer)
+        for binding in planned {
+            context.insert(AutomationBinding(
+                alarmId: alarm.id, stepNumber: binding.stepNumber,
+                scheduledTime: binding.scheduledTime, brightness: binding.step.brightness
+            ))
+        }
+        try context.save()
+
+        let service = AutomationBindingService(modelContainer: modelContainer)
+        let steps = await service.scheduledClockSteps(for: alarm.id)
+        XCTAssertEqual(steps.map(\.brightness), planned.map(\.step.brightness))
+        XCTAssertEqual(steps.first?.timestamp, now.addingTimeInterval(5 * 60))
+        let item = AlarmListItem(
+            alarm: alarm, schedule: .never,
+            validation: ValidationStateSummary(state: .valid, message: nil, requiresUserAction: false, lastUpdated: now),
+            nextRunDate: steps.last?.timestamp, steps: steps
+        )
+        XCTAssertEqual(item.rampMinutes, 10)
+    }
+
     func testWarmLightSkipsOnlyTemperatureOnRGBLights() async throws {
         let homeID = "test-home-uuid-001"
         let rgb = AccessorySnapshot(
