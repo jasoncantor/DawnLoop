@@ -64,6 +64,7 @@ final class AlarmPreviewFlowTests: XCTestCase {
 
     func testNukeHomeKitRecoveryActionIsAvailable() throws {
         let app = configuredApp()
+        app.buttons["homeSettings"].tap()
         let nukeButton = app.buttons["nukeHomeKitButton"]
 
         XCTAssertTrue(nukeButton.waitForExistence(timeout: 5))

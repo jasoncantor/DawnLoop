@@ -9,6 +9,7 @@ final class AlarmListStore {
     var items: [AlarmListItem] = []
     var isLoading = false
     var alertMessage: String?
+    var editorError: String?
     var showingEditor = false
     var isSavingEditor = false
     var isResettingHomeKit = false
@@ -20,7 +21,11 @@ final class AlarmListStore {
     var editorState = AlarmEditorState()
     var editingAlarmID: UUID?
     var pendingDeleteItem: AlarmListItem?
-    var togglingAlarmIDs: Set<UUID> = []
+    var busyAlarmID: UUID?
+    private var isOpeningEditor = false
+    var isBusy: Bool { busyAlarmID != nil || isResettingHomeKit || isSavingEditor || isOpeningEditor }
+    private var refreshID: UUID?
+    private var solarCoordinate: SolarCoordinate?
     var activeHomeName: String?
     var activeHomeIdentifier: String?
     var configuredLightCount = 0
@@ -37,11 +42,16 @@ final class AlarmListStore {
     }
 
     func refresh() async {
-        validationTask?.cancel()
+        cancelBackgroundValidation()
+        let runID = UUID()
+        refreshID = runID
         isLoading = items.isEmpty
-        defer { isLoading = false }
+        defer {
+            if refreshID == runID { isLoading = false }
+        }
 
         let activeHomeResult = await environment.homeSelectionService.activeHome()
+        guard refreshID == runID else { return }
         switch activeHomeResult {
         case .success(let home):
             activeHomeName = home.name
@@ -57,8 +67,14 @@ final class AlarmListStore {
             isHomeConfigured = false
         }
 
-        configuredLightCount = (await selectedAccessories()).count
-        let solarCoordinate = await environment.currentLocationService.currentCoordinateIfAuthorized()
+        let lights: [AccessoryViewModel]
+        if let activeHomeIdentifier {
+            lights = await availableAccessories(for: activeHomeIdentifier)
+        } else {
+            lights = []
+        }
+        guard refreshID == runID else { return }
+        configuredLightCount = lights.filter(\.isSelected).count
 
         // Show every alarm, not just the active home's - an alarm scoped to another
         // home still has live HomeKit automations, and hiding it here would leave it
@@ -83,18 +99,17 @@ final class AlarmListStore {
             )
         }
 
+        guard refreshID == runID else { return }
         items = sortedItems(loadedItems)
         validateItemsInBackground(
             alarms: alarms,
-            schedulesByAlarmId: schedulesByAlarmId,
-            solarCoordinate: solarCoordinate
+            schedulesByAlarmId: schedulesByAlarmId
         )
     }
 
     private func validateItemsInBackground(
         alarms: [WakeAlarm],
-        schedulesByAlarmId: [UUID: WeekdaySchedule],
-        solarCoordinate: SolarCoordinate?
+        schedulesByAlarmId: [UUID: WeekdaySchedule]
     ) {
         guard !alarms.isEmpty else {
             isValidating = false
@@ -107,6 +122,11 @@ final class AlarmListStore {
         isValidating = true
         validationTask = Task { [weak self] in
             guard let self else { return }
+            if alarms.contains(where: { $0.isEnabled && $0.isSolarBased }) {
+                let coordinate = await environment.currentLocationService.currentCoordinateIfAuthorized()
+                guard self.validationRunID == runID else { return }
+                self.solarCoordinate = coordinate
+            }
 
             for alarm in alarms {
                 guard !Task.isCancelled, self.validationRunID == runID else {
@@ -145,7 +165,7 @@ final class AlarmListStore {
                         nextRunDate: self.nextRunDate(
                             for: displayAlarm,
                             schedule: schedule,
-                            coordinate: solarCoordinate
+                            coordinate: self.solarCoordinate
                         )
                     )
                 )
@@ -158,6 +178,7 @@ final class AlarmListStore {
     }
 
     private func cancelBackgroundValidation() {
+        refreshID = nil
         validationTask?.cancel()
         validationRunID = nil
         isValidating = false
@@ -205,28 +226,20 @@ final class AlarmListStore {
         )
     }
 
-    var enabledCount: Int {
-        items.filter(\.alarm.isEnabled).count
-    }
-
-    var needsAttentionCount: Int {
-        items.filter { $0.validation.isActionable }.count
-    }
-
-    var nextAlarmDate: Date? {
-        items.compactMap(\.nextRunDate).min()
-    }
-
-    var nextAlarmName: String? {
-        guard let nextAlarmDate else { return nil }
-        return items.first(where: { $0.nextRunDate == nextAlarmDate })?.alarm.name
+    var nextAlarm: AlarmListItem? {
+        items.first { $0.alarm.isEnabled && $0.validation.state == .valid }
     }
 
     func startSetupFlow() {
+        cancelBackgroundValidation()
+        environment.homeAccessState.readiness = .unknown
         environment.onboardingState.startHomeAccessFlow()
     }
 
     func startCreate() async {
+        guard !isBusy, !showingEditor else { return }
+        isOpeningEditor = true
+        defer { isOpeningEditor = false }
         guard let homeIdentifier = activeHomeIdentifier else {
             alertMessage = "Choose an Apple Home before creating an alarm."
             return
@@ -234,13 +247,16 @@ final class AlarmListStore {
 
         editorState.reset()
         editorState.availableAccessories = await availableAccessories(for: homeIdentifier)
-        editorState.selectedAccessoryIds = Set((await selectedAccessories()).map(\.homeKitIdentifier))
+        editorState.selectedAccessoryIds = Set(editorState.availableAccessories.filter(\.isSelected).map(\.homeKitIdentifier))
         editorState.regeneratePreview()
         editingAlarmID = nil
         showingEditor = true
     }
 
     func edit(_ item: AlarmListItem) async {
+        guard !isBusy, !showingEditor else { return }
+        isOpeningEditor = true
+        defer { isOpeningEditor = false }
         guard let homeIdentifier = item.alarm.homeIdentifier ?? activeHomeIdentifier else {
             alertMessage = "The Apple Home for this alarm is unavailable."
             return
@@ -258,12 +274,12 @@ final class AlarmListStore {
     }
 
     func saveEditor() async {
-        guard !isSavingEditor else {
+        guard !isBusy else {
             return
         }
 
         guard let homeIdentifier = saveHomeIdentifier else {
-            alertMessage = "Choose an Apple Home before saving this alarm."
+            editorError = "Choose an Apple Home before saving this alarm."
             return
         }
 
@@ -321,10 +337,9 @@ final class AlarmListStore {
                     saveProgressMessage = "Finishing up"
                 }
             } catch {
-                let detail = error.localizedDescription.isEmpty
-                    ? "Home automation could not be synced right now."
-                    : error.localizedDescription
-                syncFailureMessage = "Alarm saved, but HomeKit sync needs attention. \(detail)"
+                syncFailureMessage = alarm.isEnabled
+                    ? "Alarm saved. Check Apple Home and repair the alarm before relying on it."
+                    : AutomationGenerationError.cleanupIncomplete.localizedDescription
             }
 
             saveProgress = 1
@@ -335,7 +350,7 @@ final class AlarmListStore {
                 alertMessage = syncFailureMessage
             }
         } catch {
-            alertMessage = error.localizedDescription
+            editorError = error.localizedDescription
         }
     }
 
@@ -347,11 +362,9 @@ final class AlarmListStore {
     func toggleEnabled(_ item: AlarmListItem) async {
         // A second tap mid-toggle would interleave HomeKit sync and removal
         // for the same alarm; ignore taps until the in-flight toggle finishes.
-        guard !togglingAlarmIDs.contains(item.id) else {
-            return
-        }
-        togglingAlarmIDs.insert(item.id)
-        defer { togglingAlarmIDs.remove(item.id) }
+        guard !isBusy else { return }
+        busyAlarmID = item.id
+        defer { busyAlarmID = nil }
 
         // Stop in-flight background validation: it could observe the half-toggled
         // state (e.g. re-enabled alarm with stale fired bindings) and act on it.
@@ -383,6 +396,9 @@ final class AlarmListStore {
     }
 
     func duplicate(_ item: AlarmListItem) async {
+        guard !isBusy else { return }
+        busyAlarmID = item.id
+        defer { busyAlarmID = nil }
         guard let alarm = await environment.alarmRepository.fetchAlarm(byId: item.id) else {
             return
         }
@@ -402,32 +418,26 @@ final class AlarmListStore {
     }
 
     func delete(_ item: AlarmListItem) async {
+        guard !isBusy else { return }
+        busyAlarmID = item.id
+        defer { busyAlarmID = nil }
         cancelBackgroundValidation()
         do {
-            let alarm = await environment.alarmRepository.fetchAlarm(byId: item.id)
-            var cleanupFailed = false
-
-            if let alarm {
-                do {
-                    try await environment.automationGenerationService.removeAutomations(for: alarm)
-                } catch {
-                    cleanupFailed = true
-                    DawnLoopLogger.homeKit.error("Failed to remove HomeKit automations during delete: \(error.localizedDescription)")
-                }
+            if let alarm = await environment.alarmRepository.fetchAlarm(byId: item.id) {
+                try await environment.alarmRepository.setAlarmEnabled(alarm, enabled: false)
+                try await environment.automationGenerationService.removeAutomations(for: alarm)
             }
-
             try await environment.alarmRepository.deleteAlarm(byId: item.id)
-            await refresh()
-
-            if cleanupFailed {
-                alertMessage = "Alarm deleted, but some HomeKit automations may need manual cleanup."
-            }
         } catch {
-            alertMessage = error.localizedDescription
+            alertMessage = "Couldn’t finish deleting this alarm. Some lights may still turn on. Check Apple Home and try deleting it again."
         }
+        await refresh()
     }
 
     func repair(_ item: AlarmListItem) async {
+        guard !isBusy else { return }
+        busyAlarmID = item.id
+        defer { busyAlarmID = nil }
         cancelBackgroundValidation()
         guard let alarm = await environment.alarmRepository.fetchAlarm(byId: item.id) else {
             return
@@ -439,18 +449,19 @@ final class AlarmListStore {
                 alarm,
                 schedule: schedule?.weekdaySchedule
             )
-            await refresh()
         } catch {
-            alertMessage = error.localizedDescription
+            alertMessage = "Apple Home couldn’t finish the repair. Check your home hub and try again."
         }
+        await refresh()
     }
 
     func resetHomeKitArtifacts() async {
-        guard !isResettingHomeKit else {
+        guard !isBusy else {
             return
         }
 
         isResettingHomeKit = true
+        cancelBackgroundValidation()
         defer { isResettingHomeKit = false }
 
         do {
@@ -458,7 +469,8 @@ final class AlarmListStore {
             await refresh()
             alertMessage = "Removed \(summary.triggersRemoved) triggers and \(summary.actionSetsRemoved) scenes across \(summary.homesVisited) homes. Cleared \(summary.bindingsCleared) local bindings."
         } catch {
-            alertMessage = error.localizedDescription
+            alertMessage = "Some automations may still run. Check access to all your homes and retry."
+            await refresh()
         }
     }
 
@@ -468,32 +480,23 @@ final class AlarmListStore {
         descriptor.predicate = #Predicate { $0.homeIdentifier == homeIdentifier }
         let references = (try? context.fetch(descriptor)) ?? []
 
-        // Overlay live HomeKit capabilities so the editor preview degrades the same
-        // way the generated automations will; persisted capabilities are only a
-        // fallback for when HomeKit is unavailable.
+        // Discovery caches the active home only. Always use the alarm's own
+        // live lights, including newly added replacements for missing bulbs.
         let liveSnapshots = await environment.homeKitController.accessories(in: homeIdentifier)
-        let liveByID = Dictionary(uniqueKeysWithValues: liveSnapshots.map { ($0.id, $0) })
-
-        return references
-            .map { reference -> AccessoryViewModel in
-                guard let snapshot = liveByID[reference.homeKitIdentifier] else {
-                    return AccessoryViewModel(from: reference)
-                }
+        let selected = Set(references.filter(\.isSelected).map(\.homeKitIdentifier))
+        return liveSnapshots.filter { $0.capability.supportsBrightness }
+            .map { snapshot in
                 return AccessoryViewModel(
-                    id: reference.homeKitIdentifier,
-                    homeKitIdentifier: reference.homeKitIdentifier,
+                    id: snapshot.id,
+                    homeKitIdentifier: snapshot.id,
                     name: snapshot.name,
-                    roomName: snapshot.roomName.isEmpty ? reference.roomName : snapshot.roomName,
+                    roomName: snapshot.roomName,
                     capability: snapshot.capability,
-                    isSelected: reference.isSelected,
+                    isSelected: selected.contains(snapshot.id),
                     isReachable: snapshot.isReachable
                 )
             }
             .sorted { $0.roomName == $1.roomName ? $0.name < $1.name : $0.roomName < $1.roomName }
-    }
-
-    private func selectedAccessories() async -> [AccessoryViewModel] {
-        await environment.accessoryDiscoveryService.selectedAccessories()
     }
 
     private var saveHomeIdentifier: String? {
@@ -512,18 +515,11 @@ struct AlarmListItem: Identifiable {
     let nextRunDate: Date?
 
     var id: UUID { alarm.id }
-
-    var viewModel: AlarmViewModel {
-        AlarmViewModel(
-            from: alarm,
-            validationSummary: validation,
-            nextRunDate: nextRunDate
-        )
-    }
 }
 
 struct AlarmListView: View {
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.scenePhase) private var scenePhase
     @State private var store: AlarmListStore?
 
     var body: some View {
@@ -531,102 +527,76 @@ struct AlarmListView: View {
             if let store {
                 content(store: store)
             } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .task {
-                        let configured = AlarmListStore(environment: environment)
-                        self.store = configured
-                        await configured.refresh()
-                    }
+                ProgressView("Loading alarms")
             }
+        }
+        .task {
+            guard store == nil else { return }
+            let configured = AlarmListStore(environment: environment)
+            store = configured
+            await configured.refresh()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, let store, !store.isBusy, !store.showingEditor else { return }
+            Task { await store.refresh() }
         }
     }
 
-    @ViewBuilder
     private func content(store: AlarmListStore) -> some View {
         @Bindable var store = store
 
-        List {
-            if store.isHomeConfigured {
-                Section {
-                    DashboardSummaryCard(
-                        homeName: store.activeHomeName ?? "Apple Home",
-                        lightCount: store.configuredLightCount,
-                        alarmCount: store.items.count,
-                        enabledCount: store.enabledCount,
-                        needsAttentionCount: store.needsAttentionCount,
-                        nextAlarmDate: store.nextAlarmDate,
-                        nextAlarmName: store.nextAlarmName,
-                        isValidating: store.isValidating,
-                        onCreate: {
-                            Task { await store.startCreate() }
-                        },
-                        onChangeHome: store.startSetupFlow
-                    )
-                    .listRowInsets(EdgeInsets())
+        return List {
+            if store.isLoading {
+                ProgressView("Loading alarms")
+                    .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
-                }
-
-                if store.items.isEmpty {
-                    Section {
-                        EmptyAlarmStateView(onCreate: {
-                            Task { await store.startCreate() }
-                        })
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                    }
-                } else {
-                    Section {
-                        ForEach(store.items) { item in
-                            AlarmRow(
-                                item: item,
-                                onToggle: {
-                                    Task { await store.toggleEnabled(item) }
-                                }
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                Task { await store.edit(item) }
-                            }
-                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("Delete", role: .destructive) {
-                                    store.pendingDeleteItem = item
-                                }
-                                Button("Duplicate") {
-                                    Task { await store.duplicate(item) }
-                                }
-                                if item.validation.isActionable {
-                                    Button("Repair") {
-                                        Task { await store.repair(item) }
-                                    }
-                                    .tint(.orange)
-                                }
-                            }
-                        }
-                    } header: {
-                        AlarmSectionHeader(
-                            title: "Light Alarms",
-                            count: store.items.count,
-                            isValidating: store.isValidating
-                        )
-                    }
-                }
-
-                Section {
-                    RecoveryToolsCard {
-                        store.showingResetConfirmation = true
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                }
             } else {
                 Section {
-                    AlarmSetupRequiredView(onStart: store.startSetupFlow)
+                    WakeSummary(store: store)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
+                    if store.isHomeConfigured {
+                        Button(action: store.startSetupFlow) {
+                            HStack {
+                                Label(store.activeHomeName ?? "Apple Home", systemImage: "house.fill")
+                                    .lineLimit(2)
+                                Spacer()
+                                Text("\(store.configuredLightCount) \(store.configuredLightCount == 1 ? "light" : "lights")")
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.bold())
+                            }
+                            .font(Theme.Typography.callout)
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityHint("Change home or lights")
+                    }
+                }
+
+                if !store.items.isEmpty {
+                    Section {
+                        ForEach(store.items) { item in
+                            AlarmRow(item: item, store: store)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button("Delete", role: .destructive) {
+                                        store.pendingDeleteItem = item
+                                    }
+                                    Button("Duplicate") {
+                                        Task { await store.duplicate(item) }
+                                    }
+                                    .tint(Theme.Colors.dawnPurple)
+                                }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Light Alarms")
+                            Spacer()
+                            if store.isValidating {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .listSectionSpacing(20)
                 }
             }
         }
@@ -634,9 +604,8 @@ struct AlarmListView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.Gradients.appBackground.ignoresSafeArea())
         .navigationTitle("DawnLoop")
-        .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            if store.isHomeConfigured {
+            if store.isHomeConfigured && !store.items.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task { await store.startCreate() }
@@ -646,18 +615,30 @@ struct AlarmListView: View {
                     .accessibilityIdentifier("newAlarmButton")
                 }
             }
-
-#if DEBUG
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
-                    Button("Reset Onboarding") {
-                        store.showingOnboardingResetConfirmation = true
-                    }
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-            }
+                    Button("Home and Lights", systemImage: "house", action: store.startSetupFlow)
+#if DEBUG
+                    Button("Reset Onboarding") { store.showingOnboardingResetConfirmation = true }
 #endif
+                    Divider()
+                    Button("Nuke HomeKit", systemImage: "trash", role: .destructive) {
+                        store.showingResetConfirmation = true
+                    }
+                    .accessibilityIdentifier("nukeHomeKitButton")
+                } label: {
+                    Label("Home settings", systemImage: "gearshape")
+                }
+                .accessibilityIdentifier("homeSettings")
+            }
+        }
+        .disabled(store.isBusy)
+        .overlay {
+            if store.isResettingHomeKit {
+                ProgressView("Resetting HomeKit")
+                    .padding(28)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+            }
         }
         .sheet(isPresented: $store.showingEditor) {
             AlarmEditorView(
@@ -672,9 +653,17 @@ struct AlarmListView: View {
                     store.cancelEditing()
                 }
             )
+            .alert("Couldn’t save alarm", isPresented: Binding(
+                get: { store.editorError != nil },
+                set: { if !$0 { store.editorError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(store.editorError ?? "")
+            }
         }
         .refreshable {
-            await store.refresh()
+            if !store.isBusy { await store.refresh() }
         }
         .alert("Delete Alarm?", isPresented: .init(
             get: { store.pendingDeleteItem != nil },
@@ -712,7 +701,7 @@ struct AlarmListView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes DawnLoop-created HomeKit scenes and triggers, then clears local automation bindings.")
+            Text("This removes DawnLoop scenes and schedules across all your Apple Homes. Repair your saved alarms afterward to schedule them again.")
         }
         .alert("DawnLoop", isPresented: .init(
             get: { store.alertMessage != nil },
@@ -728,505 +717,155 @@ struct AlarmListView: View {
         } message: {
             Text(store.alertMessage ?? "")
         }
-        .overlay {
-            if store.isResettingHomeKit {
-                ZStack {
-                    Color.black.opacity(0.12)
-                        .ignoresSafeArea()
-
-                    VStack(spacing: Theme.Spacing.medium) {
-                        ProgressView()
-                            .controlSize(.large)
-                        Text("Resetting HomeKit")
-                            .font(Theme.Typography.bodyBold)
-                            .foregroundStyle(Theme.Colors.textPrimary)
-                        Text("Removing DawnLoop-created scenes, triggers, and bindings.")
-                            .font(Theme.Typography.footnote)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(Theme.Spacing.xLarge)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.large)
-                            .fill(Theme.Colors.surface)
-                    )
-                    .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 6)
-                    .padding(.horizontal, Theme.Spacing.xxLarge)
-                }
-            }
-        }
-        .tint(Theme.Colors.sunriseOrange)
+        .tint(Theme.Colors.primary)
     }
 }
 
-private struct DashboardSummaryCard: View {
-    let homeName: String
-    let lightCount: Int
-    let alarmCount: Int
-    let enabledCount: Int
-    let needsAttentionCount: Int
-    let nextAlarmDate: Date?
-    let nextAlarmName: String?
-    let isValidating: Bool
-    let onCreate: () -> Void
-    let onChangeHome: () -> Void
+private struct WakeSummary: View {
+    let store: AlarmListStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-            HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-                VStack(alignment: .leading, spacing: Theme.Spacing.xSmall) {
-                    Text(homeName)
-                        .font(Theme.Typography.title2)
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-
-                    Text(summaryText)
-                        .font(Theme.Typography.callout)
-                        .foregroundStyle(.white.opacity(0.82))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: Theme.Spacing.medium)
-
-                Button(action: onCreate) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Theme.Colors.dawnPurple)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color.white))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("New Alarm")
-                .accessibilityIdentifier("newAlarmDashboardButton")
-            }
-
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: Theme.Spacing.small), count: 3),
-                spacing: Theme.Spacing.small
-            ) {
-                DashboardMetric(value: "\(lightCount)", label: "Lights", systemImage: "lightbulb.fill")
-                DashboardMetric(value: "\(enabledCount)", label: "Enabled", systemImage: "power.circle.fill")
-                DashboardMetric(value: "\(needsAttentionCount)", label: "Attention", systemImage: "wrench.and.screwdriver.fill")
-            }
-
-            Divider()
-                .overlay(Color.white.opacity(0.18))
-
-            HStack(alignment: .center, spacing: Theme.Spacing.medium) {
-                Image(systemName: nextAlarmDate == nil ? "moon.zzz.fill" : "sunrise.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(Theme.Colors.morningGold)
-                    .frame(width: 34)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(nextRunTitle)
-                        .font(Theme.Typography.bodyBold)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-
-                    Text(nextRunSubtitle)
-                        .font(Theme.Typography.footnote)
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(2)
-                }
-
-                Spacer()
-
-                Button("Lights") {
-                    onChangeHome()
-                }
-                .font(Theme.Typography.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, Theme.Spacing.medium)
-                .padding(.vertical, Theme.Spacing.xSmall)
-                .background(Capsule().fill(Color.white.opacity(0.16)))
-            }
-
-            if isValidating {
-                HStack(spacing: Theme.Spacing.small) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                    Text("Checking HomeKit")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.white.opacity(0.78))
-                }
-                .transition(.opacity)
-            }
-        }
-        .padding(Theme.Spacing.xLarge)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.xLarge)
-                .fill(Theme.Gradients.dashboard)
-                .overlay(
-                    // Soft rising-sun glow tucked into the corner of the dawn sky
-                    Circle()
-                        .fill(Theme.Gradients.sunGlow)
-                        .frame(width: 320, height: 320)
-                        .offset(x: 130, y: -150)
-                        .blendMode(.plusLighter)
-                        .opacity(0.75)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.xLarge)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xLarge))
-        )
-        .shadow(color: Theme.Colors.dawnPurple.opacity(0.25), radius: 18, x: 0, y: 12)
-        .padding(.vertical, Theme.Spacing.small)
-    }
-
-    private var summaryText: String {
-        if alarmCount == 0 {
-            return "\(lightCount) selected light\(lightCount == 1 ? "" : "s") ready for a sunrise alarm."
-        }
-        if needsAttentionCount > 0 {
-            return "\(needsAttentionCount) alarm\(needsAttentionCount == 1 ? "" : "s") need attention."
-        }
-        return "\(alarmCount) alarm\(alarmCount == 1 ? "" : "s") synced for selected lights."
-    }
-
-    private var nextRunTitle: String {
-        guard let nextAlarmDate else { return "No upcoming alarm" }
-        return nextAlarmDate.formatted(date: .omitted, time: .shortened)
-    }
-
-    private var nextRunSubtitle: String {
-        guard let nextAlarmDate else {
-            return "Enable an alarm to schedule the next sunrise ramp."
-        }
-
-        let dateText = nextAlarmDate.formatted(date: .abbreviated, time: .omitted)
-        if let nextAlarmName {
-            return "\(nextAlarmName) on \(dateText)"
-        }
-        return "Next run on \(dateText)"
-    }
-}
-
-private struct DashboardMetric: View {
-    let value: String
-    let label: String
-    let systemImage: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.xSmall) {
-            HStack(spacing: Theme.Spacing.xSmall) {
-                Image(systemName: systemImage)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.75))
-
-                Text(label)
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-
-            Text(value)
-                .font(Theme.Typography.title3)
-                .foregroundStyle(.white)
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Theme.Spacing.small)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(Color.white.opacity(0.14))
-        )
-    }
-}
-
-private struct AlarmSectionHeader: View {
-    let title: String
-    let count: Int
-    let isValidating: Bool
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.small) {
-            Text(title)
-            Text("\(count)")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.Colors.textSecondary)
-                .padding(.horizontal, Theme.Spacing.xSmall)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Theme.Colors.surface))
-
-            Spacer()
-
-            if isValidating {
-                Label("Checking", systemImage: "arrow.triangle.2.circlepath")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-            }
-        }
-    }
-}
-
-private struct EmptyAlarmStateView: View {
-    let onCreate: () -> Void
-
-    var body: some View {
-        VStack(spacing: Theme.Spacing.large) {
-            Image(systemName: "sun.max.fill")
-                .font(.system(size: 40))
-                .foregroundStyle(Theme.Gradients.warmGlow)
-
-            VStack(spacing: Theme.Spacing.small) {
-                Text("No Alarms Yet")
-                    .font(Theme.Typography.title3)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-
-                Text("Create your first Light Alarm to brighten selected lights before wake-up.")
-                    .font(Theme.Typography.body)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            PrimaryButton(title: "Create Your First Alarm", action: onCreate)
-                .accessibilityIdentifier("createFirstAlarmButton")
-        }
-        .padding(Theme.Spacing.xLarge)
-        .frame(maxWidth: .infinity)
-        .background(CardBackground(cornerRadius: Theme.Radius.xLarge))
-        .padding(.vertical, Theme.Spacing.small)
-    }
-}
-
-private struct RecoveryToolsCard: View {
-    let onNuke: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-            HStack(spacing: Theme.Spacing.small) {
-                Image(systemName: "wrench.and.screwdriver.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.Colors.textSecondary)
-
-                Text("HomeKit Recovery")
-                    .font(Theme.Typography.headline)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-            }
-
-            Text("If sync gets stuck or alarms drift badly, clear DawnLoop's HomeKit scenes, triggers, and local bindings so you can repair or recreate them cleanly.")
-                .font(Theme.Typography.footnote)
-                .foregroundStyle(Theme.Colors.textSecondary)
-
-            Button(role: .destructive, action: onNuke) {
-                Label("Nuke HomeKit", systemImage: "trash")
-                    .font(Theme.Typography.bodyBold)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .tint(Theme.Colors.warning)
-            .accessibilityIdentifier("nukeHomeKitButton")
-        }
-        .padding(Theme.Spacing.large)
-        .background(CardBackground())
-        .padding(.vertical, Theme.Spacing.small)
-    }
-}
-
-private struct AlarmSetupRequiredView: View {
-    let onStart: () -> Void
-
-    var body: some View {
-        VStack(spacing: Theme.Spacing.large) {
-            Image(systemName: "house.fill")
-                .font(.system(size: 42))
-                .foregroundStyle(Theme.Gradients.warmGlow)
-
-            VStack(spacing: Theme.Spacing.small) {
+        VStack(alignment: .leading, spacing: 12) {
+            if !store.isHomeConfigured {
                 Text("Finish Home Setup")
-                    .font(Theme.Typography.title3)
-                    .foregroundStyle(Theme.Colors.textPrimary)
-
-                Text("Choose an Apple Home and the lights DawnLoop should control before creating alarms.")
+                    .font(Theme.Typography.title1)
+                Button("Choose Home and Lights", action: store.startSetupFlow)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("chooseHomeAndLightsButton")
+            } else if store.items.isEmpty {
+                Text("No Alarms Yet")
+                    .font(Theme.Typography.title1)
+                Text("Set a wake-up time and let your lights brighten gradually.")
                     .font(Theme.Typography.body)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 230, alignment: .leading)
+                Button("Create Your First Alarm") {
+                    Task { await store.startCreate() }
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("createFirstAlarmButton")
+                .controlSize(.large)
+                .padding(.top, 8)
+            } else if let item = store.nextAlarm {
+                Label("Next wake-up", systemImage: "sunrise.fill")
+                    .font(Theme.Typography.headline)
+                if let date = item.nextRunDate {
+                    Text(date, style: .time)
+                        .font(.system(size: 46, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                    Text(date.formatted(.dateTime.weekday(.wide).month().day()))
+                        .font(Theme.Typography.bodyBold)
+                    if item.alarm.stepCount > 1 {
+                        Text("Light starts at \(date.addingTimeInterval(-Double(item.alarm.durationMinutes * 60)), style: .time)")
+                            .font(Theme.Typography.callout)
+                    }
+                } else {
+                    Text(item.alarm.timeDisplayText)
+                        .font(Theme.Typography.title1)
+                    Text(item.schedule.displayText)
+                }
+            } else {
+                Image(systemName: "sun.horizon.fill").font(.title)
+                Text(store.isValidating ? "Checking alarms" : "No wake-up scheduled")
+                    .font(Theme.Typography.title2)
+                Text(store.items.contains { $0.validation.isActionable }
+                     ? "Check the alarms below." : "Turn on an alarm to schedule your next wake-up.")
+                    .font(Theme.Typography.callout)
             }
-
-            PrimaryButton(title: "Choose Home and Lights", action: onStart)
-                .accessibilityIdentifier("chooseHomeAndLightsButton")
         }
-        .padding(Theme.Spacing.xLarge)
-        .frame(maxWidth: .infinity)
-        .background(CardBackground(cornerRadius: Theme.Radius.xLarge))
-        .padding(.vertical, Theme.Spacing.small)
+        .tint(Theme.Colors.dawnPurple)
+        .foregroundStyle(.white)
+        .padding(22)
+        .frame(maxWidth: .infinity, minHeight: 184, alignment: .leading)
+        .background { DawnBanner() }
     }
 }
 
 private struct AlarmRow: View {
     let item: AlarmListItem
-    let onToggle: () -> Void
+    let store: AlarmListStore
 
     var body: some View {
-        HStack(spacing: 0) {
-            // Sunrise accent on enabled alarms; quiet hairline on disabled ones
-            Capsule()
-                .fill(
-                    item.alarm.isEnabled
-                        ? AnyShapeStyle(Theme.Gradients.warmGlow)
-                        : AnyShapeStyle(Theme.Colors.hairline)
-                )
-                .frame(width: 4)
-                .padding(.vertical, Theme.Spacing.medium)
-                .padding(.leading, Theme.Spacing.small)
-
-            VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
-                HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-                    VStack(alignment: .leading, spacing: Theme.Spacing.xSmall) {
-                        Text(item.viewModel.wakeTime)
-                            .font(Theme.Typography.largeTitle)
-                            .foregroundStyle(item.alarm.isEnabled ? Theme.Colors.textPrimary : Theme.Colors.textTertiary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Button {
+                    Task { await store.edit(item) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(item.alarm.name)
-                            .font(Theme.Typography.bodyBold)
-                            .foregroundStyle(item.alarm.isEnabled ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
-                            .lineLimit(2)
+                            .font(Theme.Typography.headline)
+                        Text(item.alarm.timeDisplayText)
+                            .font(Theme.Typography.title1)
+                            .monospacedDigit()
+                        Text(item.schedule.displayText)
+                            .font(Theme.Typography.callout)
+                            .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-
-                    VStack(alignment: .trailing, spacing: Theme.Spacing.small) {
-                        Button(action: onToggle) {
-                            Image(systemName: item.alarm.isEnabled ? "power.circle.fill" : "power.circle")
-                                .font(.system(size: 28, weight: .semibold))
-                                .foregroundStyle(item.alarm.isEnabled ? Theme.Colors.sunriseOrange : Theme.Colors.textTertiary)
-                                .frame(width: 40, height: 40)
-                                .background(
-                                    Circle()
-                                        .fill(item.alarm.isEnabled ? Theme.Colors.sunriseOrange.opacity(0.12) : Color.clear)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.alarm.isEnabled ? "Disable alarm" : "Enable alarm")
-                        .accessibilityIdentifier("toggle-\(item.alarm.id.uuidString)")
-
-                        StatusBadge(
-                            text: item.validation.displayText,
-                            systemImage: statusIcon,
-                            color: statusColor
-                        )
-                        .layoutPriority(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("alarmRow-\(item.id)")
+                .accessibilityHint("Edit alarm")
 
-                HStack(spacing: Theme.Spacing.small) {
-                    Label(item.schedule.displayText, systemImage: "calendar")
-                        .font(Theme.Typography.footnote)
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                        .lineLimit(1)
-
-                    if let nextRunDate = item.nextRunDate {
-                        Text("•")
-                            .foregroundStyle(Theme.Colors.textTertiary)
-
-                        Text("Next: \(nextRunDate.formatted(date: .abbreviated, time: .shortened))")
-                            .font(Theme.Typography.footnote)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                            .lineLimit(1)
+                if store.busyAlarmID == item.id {
+                    ProgressView().frame(width: 52, height: 44)
+                } else {
+                    Button {
+                        Task { await store.toggleEnabled(item) }
+                    } label: {
+                        Image(systemName: "power")
+                            .font(.title3.bold())
+                            .foregroundStyle(item.alarm.isEnabled ? .white : Theme.Colors.textSecondary)
+                            .frame(width: 52, height: 44)
+                            .background(item.alarm.isEnabled ? Theme.Colors.dawnPurple : Theme.Colors.surface, in: Capsule())
                     }
-                }
-
-                if item.validation.isActionable, let message = item.validation.message {
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .font(Theme.Typography.footnote)
-                        .foregroundStyle(statusColor)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.alarm.isEnabled ? "Disable alarm" : "Enable alarm")
+                    .accessibilityIdentifier("toggle-\(item.id)")
                 }
             }
-            .padding(Theme.Spacing.large)
+
+            if item.validation.isActionable {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+                        Text(item.validation.displayText)
+                    }
+                    .font(Theme.Typography.headline)
+                    if let reason = item.validation.message {
+                        Text(reason).font(Theme.Typography.callout)
+                    }
+                    if item.validation.state == .invalidAccessories {
+                        Button("Change Lights") { Task { await store.edit(item) } }
+                    } else {
+                        Button(item.alarm.isEnabled ? "Repair" : "Retry Cleanup") {
+                            Task { await store.repair(item) }
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+            } else {
+                HStack {
+                    Label("\(item.alarm.durationMinutes) min", systemImage: "sunrise")
+                    Spacer()
+                    if item.alarm.isEnabled {
+                        Label(item.validation.displayText, systemImage: "checkmark.circle")
+                    } else {
+                        Text("Off")
+                    }
+                }
+                .font(Theme.Typography.footnote)
+                .foregroundStyle(.secondary)
+            }
         }
-        .background(CardBackground())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(alarmAccessibilityLabel)
-        .accessibilityHint("Opens alarm editor")
-        .accessibilityIdentifier("alarmRow-\(item.alarm.id.uuidString)")
-    }
-
-    private var alarmAccessibilityLabel: String {
-        var parts = [
-            item.alarm.name,
-            item.viewModel.wakeTime,
-            item.schedule.displayText,
-            item.validation.displayText
-        ]
-
-        if let nextRunDate = item.nextRunDate {
-            parts.append("Next \(nextRunDate.formatted(date: .abbreviated, time: .shortened))")
-        }
-
-        return parts.joined(separator: ", ")
-    }
-
-    private var statusIcon: String {
-        switch item.validation.state {
-        case .valid:
-            return "checkmark.circle.fill"
-        case .needsSync:
-            return "arrow.triangle.2.circlepath.circle.fill"
-        case .outOfSync, .invalidAccessories:
-            return "exclamationmark.triangle.fill"
-        case .permissionRevoked, .homeUnavailable:
-            return "lock.fill"
-        case .unknown:
-            return "questionmark.circle.fill"
-        }
-    }
-
-    private var statusColor: Color {
-        switch item.validation.state {
-        case .valid:
-            return Theme.Colors.success
-        case .needsSync:
-            return Theme.Colors.sunriseOrange
-        case .outOfSync, .invalidAccessories, .permissionRevoked, .homeUnavailable:
-            return .orange
-        case .unknown:
-            return Theme.Colors.textSecondary
-        }
-    }
-}
-
-private struct StatusBadge: View {
-    let text: String
-    let systemImage: String
-    let color: Color
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.xSmall) {
-            Image(systemName: systemImage)
-                .imageScale(.small)
-
-            Text(text)
-                .lineLimit(1)
-                .minimumScaleFactor(0.82)
-        }
-        .font(Theme.Typography.caption.weight(.semibold))
-        .foregroundStyle(color)
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, Theme.Spacing.small)
-        .padding(.vertical, Theme.Spacing.xSmall)
-        .background(Capsule().fill(color.opacity(0.12)))
-    }
-}
-
-private struct CardBackground: View {
-    var cornerRadius: CGFloat = Theme.Radius.large
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius)
-            .fill(Theme.Colors.elevatedSurface)
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .stroke(Theme.Colors.hairline, lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 5)
+        .padding(.vertical, 8)
+        .accessibilityAction(named: "Duplicate") { Task { await store.duplicate(item) } }
+        .accessibilityAction(named: "Delete") { store.pendingDeleteItem = item }
     }
 }

@@ -6,7 +6,8 @@ protocol AccessoryDiscoveryServiceProtocol {
     func discoverAccessories(in home: HomeSnapshot) async -> AccessoryDiscoveryResult
     func clearDiscoveredAccessories() async
     func selectedAccessories() async -> [AccessoryViewModel]
-    func toggleAccessorySelection(_ accessoryId: String) async
+    /// Returns the saved selection, or nil if the light could not be updated.
+    @discardableResult func toggleAccessorySelection(_ accessoryId: String) async -> Bool?
 }
 
 /// Service responsible for discovering and managing compatible accessories
@@ -47,13 +48,16 @@ final class AccessoryDiscoveryService: AccessoryDiscoveryServiceProtocol {
         )
 
         // Replace stale results with the fresh fetch in one atomic save (VAL-HOME-006)
-        await replaceDiscoveredAccessories(
-            with: compatibleAccessories,
-            in: home,
-            selectedIDs: previouslySelectedIDs
-        )
-
-        return .success(groups: groups)
+        do {
+            try replaceDiscoveredAccessories(
+                with: compatibleAccessories,
+                in: home,
+                selectedIDs: previouslySelectedIDs
+            )
+            return .success(groups: groups)
+        } catch {
+            return .error(error)
+        }
     }
     
     /// Clears all discovered accessory references
@@ -92,7 +96,8 @@ final class AccessoryDiscoveryService: AccessoryDiscoveryServiceProtocol {
     }
     
     /// Toggles selection state for an accessory
-    func toggleAccessorySelection(_ accessoryId: String) async {
+    @discardableResult
+    func toggleAccessorySelection(_ accessoryId: String) async -> Bool? {
         let context = ModelContext(modelContainer)
         
         do {
@@ -103,10 +108,12 @@ final class AccessoryDiscoveryService: AccessoryDiscoveryServiceProtocol {
                 reference.isSelected.toggle()
                 reference.updatedAt = Date()
                 try context.save()
+                return reference.isSelected
             }
         } catch {
             DawnLoopLogger.persistence.error("Could not toggle accessory selection: \(error.localizedDescription)")
         }
+        return nil
     }
     
     // MARK: - Private Helpers
@@ -160,7 +167,7 @@ final class AccessoryDiscoveryService: AccessoryDiscoveryServiceProtocol {
         with accessories: [AccessorySnapshot],
         in home: HomeSnapshot,
         selectedIDs: Set<String> = []
-    ) async {
+    ) throws {
         // Delete and re-insert in a single context/save so a failure can't leave
         // the store wiped without the replacement rows.
         let context = ModelContext(modelContainer)
@@ -185,6 +192,7 @@ final class AccessoryDiscoveryService: AccessoryDiscoveryServiceProtocol {
             try context.save()
         } catch {
             DawnLoopLogger.persistence.error("Could not persist accessory references: \(error.localizedDescription)")
+            throw error
         }
     }
 }
@@ -217,7 +225,12 @@ final class MockAccessoryDiscoveryService: AccessoryDiscoveryServiceProtocol {
         return mockSelectedAccessories
     }
     
-    func toggleAccessorySelection(_ accessoryId: String) async {
-        // Mock implementation - no-op
+    @discardableResult
+    func toggleAccessorySelection(_ accessoryId: String) async -> Bool? {
+        guard let index = mockSelectedAccessories.firstIndex(where: { $0.homeKitIdentifier == accessoryId }) else {
+            return nil
+        }
+        mockSelectedAccessories[index].isSelected.toggle()
+        return mockSelectedAccessories[index].isSelected
     }
 }

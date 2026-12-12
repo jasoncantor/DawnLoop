@@ -37,7 +37,8 @@ final class HomeSelectionService: HomeSelectionServiceProtocol {
                     name: home.name,
                     isActive: home.id == activeId,
                     roomCount: home.roomCount,
-                    accessoryCount: home.accessoryCount
+                    accessoryCount: home.accessoryCount,
+                    hasConnectedHub: home.homeHubState == .connected
                 )
             }
         } catch {
@@ -93,8 +94,7 @@ final class HomeSelectionService: HomeSelectionServiceProtocol {
                 return false
             }
             
-            await persistHomeSelection(home)
-            return true
+            return await persistHomeSelection(home)
             
         } catch {
             DawnLoopLogger.homeKit.error("Failed to select home \(homeId): \(error.localizedDescription)")
@@ -139,7 +139,7 @@ final class HomeSelectionService: HomeSelectionServiceProtocol {
         }
     }
     
-    private func persistHomeSelection(_ home: HomeSnapshot) async {
+    private func persistHomeSelection(_ home: HomeSnapshot) async -> Bool {
         let context = ModelContext(modelContainer)
         
         do {
@@ -174,9 +174,10 @@ final class HomeSelectionService: HomeSelectionServiceProtocol {
             }
             
             try context.save()
-            
+            return true
         } catch {
             DawnLoopLogger.persistence.error("Could not persist home selection: \(error.localizedDescription)")
+            return false
         }
     }
 }

@@ -26,6 +26,7 @@ struct AlarmEditorView: View {
                     Section {
                         TextField("Alarm Name", text: $state.alarmName)
                             .font(Theme.Typography.body)
+                            .submitLabel(.done)
 
                         if let error = state.validation.nameError {
                             ValidationErrorMessage(message: error)
@@ -74,10 +75,94 @@ struct AlarmEditorView: View {
                                 .foregroundStyle(Theme.Colors.textSecondary)
                         }
 
+                    } header: {
+                        Text("Schedule")
+                            .font(Theme.Typography.footnote)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+
+                    Section {
+                        Picker("Repeat", selection: Binding(
+                            get: { state.repeatPreset },
+                            set: { state.setRepeatPreset($0) }
+                        )) {
+                            ForEach(AlarmRepeatPreset.allCases, id: \.self) { preset in
+                                Text(preset.title).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
+                            ForEach(WeekdaySchedule.Weekday.allCases, id: \.self) { day in
+                                let isEnabled = state.repeatSchedule.contains(day)
+
+                                Button {
+                                    state.toggleRepeatDay(day)
+                                } label: {
+                                    Text(day.shortTitle)
+                                        .font(Theme.Typography.footnote)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .background(isEnabled ? Theme.Colors.dawnPurple : Theme.Colors.surface, in: Capsule())
+                                        .foregroundStyle(isEnabled ? Color.white : Theme.Colors.textSecondary)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(day.displayName)
+                                .accessibilityValue(isEnabled ? "Selected" : "Not selected")
+                            }
+                        }
+                    } header: {
+                        Text("Repeat")
+                            .font(Theme.Typography.footnote)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+
+                    Section {
+                        if state.availableAccessories.isEmpty {
+                            Text("No lights available")
+                                .font(Theme.Typography.body)
+                                .foregroundStyle(Theme.Colors.textTertiary)
+                        } else {
+                            ForEach(state.availableAccessories) { accessory in
+                                AccessorySelectionRow(
+                                    accessory: accessory,
+                                    isSelected: state.selectedAccessoryIds.contains(accessory.homeKitIdentifier),
+                                    onToggle: {
+                                        if state.selectedAccessoryIds.contains(accessory.homeKitIdentifier) {
+                                            state.selectedAccessoryIds.remove(accessory.homeKitIdentifier)
+                                        } else {
+                                            state.selectedAccessoryIds.insert(accessory.homeKitIdentifier)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        if let error = state.validation.accessoryError {
+                            ValidationErrorMessage(message: error)
+                        }
+
+                        if let error = state.validation.invalidatedAccessoryError {
+                            EditorCallout(
+                                message: error,
+                                systemImage: "exclamationmark.triangle.fill",
+                                tint: Theme.Colors.sunriseOrange
+                            )
+                            .padding(.vertical, Theme.Spacing.small)
+                        }
+                    } header: {
+                        Text("Lights")
+                            .font(Theme.Typography.footnote)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+
+                    Section {
                         Stepper(
                             value: $state.durationMinutes,
                             in: 1...120,
-                            step: 5
+                            step: 1
                         ) {
                             HStack {
                                 Text("Duration")
@@ -107,50 +192,11 @@ struct AlarmEditorView: View {
                             }
                         }
 
-                        Text("\(state.stepDensityDescription). Maximum density is 1 step per minute, capped at 30 steps.")
+                        Text(state.stepCount == 1 ? "Lights switch directly to the target at wake-up." : state.stepDensityDescription)
                             .font(Theme.Typography.footnote)
                             .foregroundStyle(Theme.Colors.textSecondary)
                     } header: {
-                        Text("Schedule")
-                            .font(Theme.Typography.footnote)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                    }
-
-                    Section {
-                        Picker("Repeat", selection: Binding(
-                            get: { state.repeatPreset },
-                            set: { state.setRepeatPreset($0) }
-                        )) {
-                            ForEach(AlarmRepeatPreset.allCases, id: \.self) { preset in
-                                Text(preset.title).tag(preset)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: Theme.Spacing.small) {
-                            ForEach(WeekdaySchedule.Weekday.allCases, id: \.self) { day in
-                                let isEnabled = state.repeatSchedule.contains(day)
-
-                                Button(day.shortTitle) {
-                                    state.toggleRepeatDay(day)
-                                }
-                                .buttonStyle(.plain)
-                                .font(Theme.Typography.footnote)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, Theme.Spacing.small)
-                                .background(
-                                    Capsule()
-                                        .fill(isEnabled ? Theme.Colors.sunriseOrange : Theme.Colors.surface)
-                                )
-                                .foregroundStyle(isEnabled ? Color.white : Theme.Colors.textSecondary)
-                                .accessibilityLabel(day.displayName)
-                                .accessibilityValue(isEnabled ? "Selected" : "Not selected")
-                            }
-                        }
-                    } header: {
-                        Text("Repeat")
-                            .font(Theme.Typography.footnote)
-                            .foregroundStyle(Theme.Colors.textSecondary)
+                        Text("Light ramp")
                     }
 
                     // MARK: - Brightness Section
@@ -200,117 +246,6 @@ struct AlarmEditorView: View {
                             .foregroundStyle(Theme.Colors.textSecondary)
                     }
 
-                    // MARK: - Preview Section (VAL-ALARM-003, VAL-ALARM-004)
-                    Section {
-                        if state.canGeneratePreview {
-                            VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-                                // Preview degradation message for mixed capabilities (VAL-ALARM-004)
-                                if let explanation = state.previewDegradationExplanation {
-                                    EditorCallout(
-                                        message: explanation,
-                                        systemImage: "info.circle.fill",
-                                        tint: Theme.Colors.sunriseOrange
-                                    )
-                                    .padding(.bottom, Theme.Spacing.small)
-                                }
-
-                                // Preview steps visualization
-                                AlarmPreviewChart(steps: state.previewSteps)
-                                    .frame(height: 120)
-
-                                // Legend
-                                HStack(spacing: Theme.Spacing.medium) {
-                                    HStack(spacing: Theme.Spacing.xSmall) {
-                                        Circle()
-                                            .fill(Theme.Colors.sunriseOrange)
-                                            .frame(width: 8, height: 8)
-                                        Text("Brightness")
-                                            .font(Theme.Typography.caption)
-                                            .foregroundStyle(Theme.Colors.textSecondary)
-                                    }
-
-                                    if state.previewSteps.contains(where: { $0.hasColorTemperature }) {
-                                        HStack(spacing: Theme.Spacing.xSmall) {
-                                            Circle()
-                                                .fill(Theme.Colors.morningGold)
-                                                .frame(width: 8, height: 8)
-                                            Text("Warmth")
-                                                .font(Theme.Typography.caption)
-                                                .foregroundStyle(Theme.Colors.textSecondary)
-                                        }
-                                    }
-                                }
-                                .padding(.top, Theme.Spacing.small)
-                            }
-                        } else {
-                            // Invalid state - show message explaining why preview is unavailable (VAL-ALARM-004)
-                            VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-                                HStack(spacing: Theme.Spacing.small) {
-                                    Image(systemName: "eye.slash.fill")
-                                        .foregroundStyle(Theme.Colors.textTertiary)
-                                    Text("Preview unavailable")
-                                        .font(Theme.Typography.body)
-                                        .foregroundStyle(Theme.Colors.textSecondary)
-                                }
-
-                                if state.alarmName.isEmpty {
-                                    Text("Add an alarm name to see preview")
-                                        .font(Theme.Typography.footnote)
-                                        .foregroundStyle(Theme.Colors.textTertiary)
-                                } else if state.selectedAccessoryIds.isEmpty {
-                                    Text("Select at least one light to see preview")
-                                        .font(Theme.Typography.footnote)
-                                        .foregroundStyle(Theme.Colors.textTertiary)
-                                }
-                            }
-                            .padding(.vertical, Theme.Spacing.small)
-                        }
-                    } header: {
-                        Text("Preview")
-                            .font(Theme.Typography.footnote)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                    }
-
-                    // MARK: - Accessories Section
-                    Section {
-                        if state.availableAccessories.isEmpty {
-                            Text("No lights available")
-                                .font(Theme.Typography.body)
-                                .foregroundStyle(Theme.Colors.textTertiary)
-                        } else {
-                            ForEach(state.availableAccessories) { accessory in
-                                AccessorySelectionRow(
-                                    accessory: accessory,
-                                    isSelected: state.selectedAccessoryIds.contains(accessory.homeKitIdentifier),
-                                    onToggle: {
-                                        if state.selectedAccessoryIds.contains(accessory.homeKitIdentifier) {
-                                            state.selectedAccessoryIds.remove(accessory.homeKitIdentifier)
-                                        } else {
-                                            state.selectedAccessoryIds.insert(accessory.homeKitIdentifier)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-
-                        if let error = state.validation.accessoryError {
-                            ValidationErrorMessage(message: error)
-                        }
-
-                        if let error = state.validation.invalidatedAccessoryError {
-                            EditorCallout(
-                                message: error,
-                                systemImage: "exclamationmark.triangle.fill",
-                                tint: Theme.Colors.sunriseOrange
-                            )
-                            .padding(.vertical, Theme.Spacing.small)
-                        }
-                    } header: {
-                        Text("Lights")
-                            .font(Theme.Typography.footnote)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                    }
-
                     // MARK: - Color Mode Section
                     Section {
                         Picker("Color Mode", selection: $state.colorMode) {
@@ -319,7 +254,7 @@ struct AlarmEditorView: View {
                                     .tag(mode)
                             }
                         }
-                        .pickerStyle(.segmented)
+                        .pickerStyle(.menu)
 
                         // Color temperature controls - only show if capability supports it (VAL-ALARM-002)
                         if state.colorMode == .colorTemperature && state.canShowColorTemperature {
@@ -399,6 +334,77 @@ struct AlarmEditorView: View {
                             .foregroundStyle(Theme.Colors.textSecondary)
                     }
 
+                    // MARK: - Preview Section (VAL-ALARM-003, VAL-ALARM-004)
+                    Section {
+                        if state.canGeneratePreview {
+                            VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+                                // Preview degradation message for mixed capabilities (VAL-ALARM-004)
+                                if let explanation = state.previewDegradationExplanation {
+                                    EditorCallout(
+                                        message: explanation,
+                                        systemImage: "info.circle.fill",
+                                        tint: Theme.Colors.sunriseOrange
+                                    )
+                                    .padding(.bottom, Theme.Spacing.small)
+                                }
+
+                                // Preview steps visualization
+                                AlarmPreviewChart(steps: state.previewSteps)
+                                    .frame(height: 120)
+
+                                // Legend
+                                HStack(spacing: Theme.Spacing.medium) {
+                                    HStack(spacing: Theme.Spacing.xSmall) {
+                                        Circle()
+                                            .fill(Theme.Colors.sunriseOrange)
+                                            .frame(width: 8, height: 8)
+                                        Text("Brightness")
+                                            .font(Theme.Typography.caption)
+                                            .foregroundStyle(Theme.Colors.textSecondary)
+                                    }
+
+                                    if state.previewSteps.contains(where: { $0.hasColorTemperature }) {
+                                        HStack(spacing: Theme.Spacing.xSmall) {
+                                            Circle()
+                                                .fill(Theme.Colors.morningGold)
+                                                .frame(width: 8, height: 8)
+                                            Text("Warmth")
+                                                .font(Theme.Typography.caption)
+                                                .foregroundStyle(Theme.Colors.textSecondary)
+                                        }
+                                    }
+                                }
+                                .padding(.top, Theme.Spacing.small)
+                            }
+                        } else {
+                            // Invalid state - show message explaining why preview is unavailable (VAL-ALARM-004)
+                            VStack(alignment: .leading, spacing: Theme.Spacing.small) {
+                                HStack(spacing: Theme.Spacing.small) {
+                                    Image(systemName: "eye.slash.fill")
+                                        .foregroundStyle(Theme.Colors.textTertiary)
+                                    Text("Preview unavailable")
+                                        .font(Theme.Typography.body)
+                                        .foregroundStyle(Theme.Colors.textSecondary)
+                                }
+
+                                if state.alarmName.isEmpty {
+                                    Text("Add an alarm name to see preview")
+                                        .font(Theme.Typography.footnote)
+                                        .foregroundStyle(Theme.Colors.textTertiary)
+                                } else if state.selectedAccessoryIds.isEmpty {
+                                    Text("Select at least one light to see preview")
+                                        .font(Theme.Typography.footnote)
+                                        .foregroundStyle(Theme.Colors.textTertiary)
+                                }
+                            }
+                            .padding(.vertical, Theme.Spacing.small)
+                        }
+                    } header: {
+                        Text("Preview")
+                            .font(Theme.Typography.footnote)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+
                     // MARK: - Status Section
                     Section {
                         Toggle("Enabled", isOn: $state.isEnabled)
@@ -420,7 +426,8 @@ struct AlarmEditorView: View {
                     refreshPreview(state)
                 }
             .navigationTitle(state.isEditing ? "Edit Alarm" : "New Alarm")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
@@ -438,11 +445,10 @@ struct AlarmEditorView: View {
                         }
                     }
                     .font(Theme.Typography.body.weight(.semibold))
-                    .foregroundStyle(state.validation.isValid ? Theme.Colors.sunriseOrange : Theme.Colors.textTertiary)
-                    .disabled(isSaving || (!state.validation.isValid && state.validation.hasErrors))
+                    .disabled(isSaving || state.validation.hasErrors)
                 }
             }
-            .tint(Theme.Colors.sunriseOrange)
+            .tint(Theme.Colors.primary)
             .interactiveDismissDisabled(isSaving)
             .overlay {
                 if isSaving {
@@ -480,91 +486,35 @@ private struct AlarmEditorSummaryCard: View {
     let state: AlarmEditorState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.large) {
-            HStack(alignment: .top, spacing: Theme.Spacing.medium) {
-                ZStack {
-                    Circle()
-                        .fill(Theme.Gradients.warmGlow)
-                    Image(systemName: "sunrise.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 54, height: 54)
-
-                VStack(alignment: .leading, spacing: Theme.Spacing.xSmall) {
-                    Text(state.alarmName.isEmpty ? "New sunrise alarm" : state.alarmName)
-                        .font(Theme.Typography.title3)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                        .lineLimit(2)
-
-                    Text(summaryText)
-                        .font(Theme.Typography.callout)
-                        .foregroundStyle(Theme.Colors.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            HStack(spacing: Theme.Spacing.small) {
-                EditorMetricPill(value: timeText, label: "Wake", systemImage: "clock")
-                EditorMetricPill(value: "\(state.durationMinutes)m", label: "Ramp", systemImage: "timer")
-                EditorMetricPill(value: "\(state.stepCount)", label: "Steps", systemImage: "chart.bar.fill")
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            Label(state.repeatSchedule.displayText, systemImage: "calendar")
+                .font(Theme.Typography.callout)
+            Text(timeText)
+                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .monospacedDigit()
+            Text(summaryText)
+                .font(Theme.Typography.bodyBold)
         }
-        .padding(Theme.Spacing.large)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.xLarge)
-                .fill(Theme.Colors.elevatedSurface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.xLarge)
-                        .stroke(Theme.Colors.hairline, lineWidth: 1)
-                )
-        )
-        .padding(.vertical, Theme.Spacing.small)
+        .foregroundStyle(.white)
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { DawnBanner() }
     }
 
     private var summaryText: String {
-        let lightCount = state.selectedAccessoryIds.count
-        let repeatText = state.repeatSchedule.displayText.lowercased()
-        let lightText = "\(lightCount) light\(lightCount == 1 ? "" : "s")"
-        return "\(lightText) • \(repeatText) • \(state.gradientCurve.displayName)"
+        let count = state.selectedAccessoryIds.count
+        let lights = "\(count) \(count == 1 ? "light" : "lights")"
+        if state.stepCount == 1 {
+            return "\(lights) · \(state.targetBrightness)% at wake-up"
+        }
+        return "\(lights) · \(state.startBrightness)% → \(state.targetBrightness)% over \(state.durationMinutes) min"
     }
 
     private var timeText: String {
         if state.timeReference == .clock {
             return state.wakeTime.formatted(date: .omitted, time: .shortened)
         }
-        return WakeAlarm.displayText(
-            for: state.timeReference,
-            offsetMinutes: state.timeOffsetMinutes
-        )
-    }
-}
-
-private struct EditorMetricPill: View {
-    let value: String
-    let label: String
-    let systemImage: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Label(label, systemImage: systemImage)
-                .font(Theme.Typography.caption)
-                .foregroundStyle(Theme.Colors.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.78)
-
-            Text(value)
-                .font(Theme.Typography.footnote.weight(.semibold))
-                .foregroundStyle(Theme.Colors.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Theme.Spacing.small)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(Theme.Colors.surface)
-        )
+        return WakeAlarm.displayText(for: state.timeReference, offsetMinutes: state.timeOffsetMinutes)
     }
 }
 

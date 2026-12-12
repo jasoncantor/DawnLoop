@@ -69,6 +69,104 @@ final class AutomationServicesTests: XCTestCase {
         XCTAssertFalse(controller.storedTriggers(for: "test-home-uuid-001").isEmpty)
     }
 
+    func testRepairDetectsChangesInsideExistingHomeKitObjects() async throws {
+        let homeID = "test-home-uuid-001"
+        let alarm = WakeAlarm(
+            name: "School", wakeTimeSeconds: 7 * 3600,
+            selectedAccessoryIdentifiers: ["test-accessory-living-room-001"], homeIdentifier: homeID
+        )
+        try await repository.saveAlarm(alarm, schedule: .weekdays)
+        try await generationService.syncAlarm(alarm, schedule: .weekdays)
+        let trigger = try XCTUnwrap(controller.storedTriggers(for: homeID).first)
+        _ = try await controller.upsertScheduledTrigger(
+            homeIdentifier: homeID, identifier: trigger.identifier, name: trigger.name,
+            schedule: trigger.schedule, actionSetIdentifier: trigger.actionSetIdentifier,
+            requiredOnAccessoryIdentifiers: [], isEnabled: false
+        )
+        let disabled = await repairService.validateAlarm(alarm, schedule: .weekdays)
+        XCTAssertEqual(disabled.state, .outOfSync)
+        let repaired = try await repairService.repairAlarm(alarm, schedule: .weekdays)
+        XCTAssertEqual(repaired.state, .valid)
+
+        let scene = try XCTUnwrap(controller.storedActionSets(for: homeID).first)
+        _ = try await controller.upsertActionSet(
+            homeIdentifier: homeID, identifier: scene.identifier, name: scene.name,
+            requests: Array(scene.requests.dropLast())
+        )
+        let changed = await repairService.validateAlarm(alarm, schedule: .weekdays)
+        XCTAssertTrue(changed.isActionable)
+        let restored = try await repairService.repairAlarm(alarm, schedule: .weekdays)
+        XCTAssertEqual(restored.state, .valid)
+        let writes = controller.upsertActionSetCallCount
+        _ = try await repairService.repairAlarm(alarm, schedule: .weekdays)
+        XCTAssertEqual(controller.upsertActionSetCallCount, writes)
+    }
+
+    func testRepairRemovesDuplicateBindingWithoutDeletingSharedSceneOrTrigger() async throws {
+        let homeID = "test-home-uuid-001"
+        let alarm = WakeAlarm(
+            name: "Morning", wakeTimeSeconds: 7 * 3600,
+            selectedAccessoryIdentifiers: ["test-accessory-living-room-001"], homeIdentifier: homeID
+        )
+        try await repository.saveAlarm(alarm, schedule: .weekdays)
+        try await generationService.syncAlarm(alarm, schedule: .weekdays)
+        let context = ModelContext(modelContainer)
+        let binding = try XCTUnwrap(context.fetch(FetchDescriptor<AutomationBinding>()).first)
+        context.insert(AutomationBinding(
+            alarmId: alarm.id, stepNumber: binding.stepNumber,
+            actionSetIdentifier: binding.actionSetIdentifier, triggerIdentifier: binding.triggerIdentifier
+        ))
+        try context.save()
+
+        let drift = await repairService.validateAlarm(alarm, schedule: .weekdays)
+        XCTAssertEqual(drift.state, .outOfSync)
+        let repaired = try await repairService.repairAlarm(alarm, schedule: .weekdays)
+        XCTAssertEqual(repaired.state, .valid)
+        XCTAssertEqual(controller.storedTriggers(for: homeID).count, alarm.stepCount)
+        XCTAssertEqual(controller.storedActionSets(for: homeID).count, alarm.stepCount)
+    }
+
+    func testSolarPreviewsUseRequestedLocalDayAcrossUTCMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 21)))
+        let sunset = try XCTUnwrap(SolarEventCalculator.sunset(
+            on: day, coordinate: SolarCoordinate(latitude: 34, longitude: -118), calendar: calendar
+        ))
+        XCTAssertTrue(calendar.isDate(sunset, inSameDayAs: day))
+        XCTAssertEqual(calendar.component(.hour, from: sunset), 20)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let sunrise = try XCTUnwrap(SolarEventCalculator.sunrise(
+            on: day, coordinate: SolarCoordinate(latitude: 35, longitude: 139), calendar: calendar
+        ))
+        XCTAssertTrue(calendar.isDate(sunrise, inSameDayAs: day))
+        XCTAssertEqual(calendar.component(.hour, from: sunrise), 4)
+    }
+
+    func testDisabledAlarmRetainsCleanupAfterHomeDisappears() async throws {
+        let homes = await controller.homes()
+        let alarm = WakeAlarm(
+            name: "Weekend", wakeTimeSeconds: 8 * 3600,
+            selectedAccessoryIdentifiers: ["test-accessory-living-room-001"], homeIdentifier: "test-home-uuid-001"
+        )
+        try await repository.saveAlarm(alarm, schedule: .weekdays)
+        try await generationService.syncAlarm(alarm, schedule: .weekdays)
+        alarm.isEnabled = false
+        try await repository.saveAlarm(alarm)
+        controller.setHomes([])
+        do {
+            try await generationService.removeAutomations(for: alarm, markDisabled: true)
+            XCTFail("An unavailable home must leave its bindings for retry")
+        } catch AutomationGenerationError.cleanupIncomplete {}
+        let failed = await repairService.validateAlarm(alarm, schedule: .weekdays)
+        XCTAssertTrue(failed.isActionable)
+        controller.setHomes(homes)
+        let result = try await repairService.repairAlarm(alarm, schedule: .weekdays)
+        XCTAssertEqual(result.state, .valid)
+        XCTAssertTrue(controller.storedTriggers(for: "test-home-uuid-001").isEmpty)
+        XCTAssertTrue(controller.storedActionSets(for: "test-home-uuid-001").isEmpty)
+    }
+
     func testRemoveAutomations_CleansBindings() async throws {
         let alarm = WakeAlarm(
             name: "Disable Me",
@@ -353,10 +451,15 @@ final class AutomationServicesTests: XCTestCase {
         XCTAssertEqual(trigger.requiredOnAccessoryIdentifiers, ["alpha-id", "zebra-id"])
     }
 
+    // One-shot ramps omit elapsed steps, so full-ramp tests need a future start.
+    private var futureWakeTime: Int {
+        ((Calendar.current.component(.hour, from: Date()) + 3) % 24) * 3600
+    }
+
     func testSyncAlarm_FirstStepSceneAlwaysTurnsLightOnAndAppliesStepZeroBrightness() async throws {
         let alarm = WakeAlarm(
             name: "Low Start Brightness Alarm",
-            wakeTimeSeconds: 7 * 3600,
+            wakeTimeSeconds: futureWakeTime,
             durationMinutes: 30,
             gradientCurve: .easeInOut,
             colorMode: .brightnessOnly,
@@ -400,7 +503,7 @@ final class AutomationServicesTests: XCTestCase {
     func testSyncAlarm_PreflightDisagreementCannotAbortStepZeroSchedule() async throws {
         let alarm = WakeAlarm(
             name: "No Preflight Gating Alarm",
-            wakeTimeSeconds: 6 * 3600,
+            wakeTimeSeconds: futureWakeTime,
             durationMinutes: 15,
             gradientCurve: .linear,
             colorMode: .brightnessOnly,
@@ -496,7 +599,7 @@ final class AutomationServicesTests: XCTestCase {
         // Use .never schedule for 1:1 binding-to-step comparison
         let alarm = WakeAlarm(
             name: "Dense Parity Test Alarm",
-            wakeTimeSeconds: 7 * 3600,
+            wakeTimeSeconds: futureWakeTime,
             durationMinutes: 25,
             stepCount: 20,
             gradientCurve: .linear,  // Linear for predictable brightness distribution
@@ -533,7 +636,7 @@ final class AutomationServicesTests: XCTestCase {
         // Use .never schedule for 1:1 binding-to-step comparison (VAL-CROSS-001)
         let alarm = WakeAlarm(
             name: "Endpoint Parity Test",
-            wakeTimeSeconds: 7 * 3600,
+            wakeTimeSeconds: futureWakeTime,
             durationMinutes: 20,
             stepCount: 15,
             gradientCurve: .easeInOut,
@@ -574,7 +677,7 @@ final class AutomationServicesTests: XCTestCase {
         // Use .never schedule for 1:1 binding-to-step comparison (VAL-CROSS-001)
         let alarm = WakeAlarm(
             name: "Step Count Parity Test",
-            wakeTimeSeconds: 7 * 3600,
+            wakeTimeSeconds: futureWakeTime,
             durationMinutes: 24,
             stepCount: 24,  // Maximum density
             gradientCurve: .linear,
@@ -624,7 +727,7 @@ final class AutomationServicesTests: XCTestCase {
 
             let alarm = WakeAlarm(
                 name: "Parity Test \(testCase.stepCount) Steps",
-                wakeTimeSeconds: 8 * 3600,
+                wakeTimeSeconds: futureWakeTime,
                 durationMinutes: testCase.duration,
                 stepCount: testCase.stepCount,
                 gradientCurve: .linear,

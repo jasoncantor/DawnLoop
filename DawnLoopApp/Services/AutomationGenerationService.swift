@@ -20,11 +20,6 @@ struct DawnLoopHomeKitResetSummary: Sendable {
     let bindingsCleared: Int
 }
 
-private struct StepScenePlan {
-    let stepNumber: Int
-    let actionRequests: [HomeKitActionRequest]
-}
-
 private enum DawnLoopHomeKitNamespace {
     static let currentPrefix = "zzzz DawnLoop."
     static let legacyPrefixes = ["DawnLoop."]
@@ -68,7 +63,7 @@ final class AutomationGenerationService {
         }
 
         let accessories = await selectedAccessories(for: alarm, in: homeIdentifier)
-        guard !accessories.isEmpty else {
+        guard !accessories.isEmpty, accessories.count == Set(alarm.selectedAccessoryIdentifiers).count else {
             try await alarmRepository.updateValidationState(
                 for: alarm.id,
                 state: .invalidAccessories,
@@ -106,19 +101,18 @@ final class AutomationGenerationService {
         // Only build scenes for steps that will actually get a trigger - creating a
         // scene for a skipped step would orphan a named HomeKit object that collides
         // with the next sync's create-by-name.
-        let expectedStepNumbers = Set(expectedBindings.map(\.stepNumber))
-        let scenePlans = scenePlans(for: alarm, accessories: accessories)
-            .filter { expectedStepNumbers.contains($0.stepNumber) }
+        var activeBindings: [AutomationBinding] = []
         let existingBindingsByKey = Dictionary(
-            uniqueKeysWithValues: existingBindings.map { (BindingKey(binding: $0), $0) }
+            existingBindings.map { (BindingKey(binding: $0), $0) },
+            uniquingKeysWith: { first, _ in first }
         )
         DawnLoopLogger.automation.info(
-            "Scheduled run sync started for alarm \(alarm.id.uuidString, privacy: .public); steps=\(scenePlans.count, privacy: .public); bindings=\(expectedBindings.count, privacy: .public)"
+            "Scheduling \(expectedBindings.count, privacy: .public) light steps"
         )
 
         var createdTriggers: [String] = []
         var createdActionSets: [String] = []
-        let totalUnits = max(scenePlans.count + expectedBindings.count + 2, 1)
+        let totalUnits = expectedBindings.count * 2 + 2
         var completedUnits = 0
 
         func reportProgress(_ message: String) {
@@ -131,8 +125,9 @@ final class AutomationGenerationService {
 
         reportProgress("Preparing HomeKit automations")
 
+        let staleLeftovers: Int
         do {
-            for scenePlan in scenePlans {
+            for scenePlan in expectedBindings {
                 let existingBinding = existingBindings.first { $0.stepNumber == scenePlan.stepNumber }
                 let actionSetIdentifier = actionSetByStep[scenePlan.stepNumber] ?? existingBinding?.actionSetIdentifier
                 let actionSetResult = try await homeKitController.upsertActionSet(
@@ -197,40 +192,21 @@ final class AutomationGenerationService {
                 binding.hue = expected.step.hue
                 binding.saturation = expected.step.saturation
                 binding.markVerified()
+                activeBindings.append(binding)
             }
 
-            let expectedKeys = Set(expectedBindings.map(\.bindingKey))
-            let staleBindings = existingBindings.filter { !expectedKeys.contains(BindingKey(binding: $0)) }
-            let staleLeftovers = try await deleteBindings(
+            let retainedIDs = Set(activeBindings.map(\.id))
+            let staleBindings = existingBindings.filter { !retainedIDs.contains($0.id) }
+            staleLeftovers = await deleteBindings(
                 staleBindings,
                 homeIdentifier: homeIdentifier,
-                activeStepNumbers: expectedStepNumbers,
+                keeping: activeBindings,
                 in: context
             )
             completedUnits += 1
             reportProgress("Cleaning up old automations")
 
             try context.save()
-            if staleLeftovers > 0 {
-                // The new automations are armed, but outdated HomeKit objects survived
-                // their delete attempt - report it honestly so validation and the
-                // repair flow agree instead of flip-flopping valid/outOfSync.
-                try await alarmRepository.updateValidationState(
-                    for: alarm.id,
-                    state: .outOfSync,
-                    message: "Alarm is armed, but some outdated HomeKit automations could not be removed yet. Repair to retry.",
-                    requiresUserAction: true
-                )
-            } else {
-                try await alarmRepository.updateValidationState(
-                    for: alarm.id,
-                    state: .valid,
-                    message: "Home automation is synced.",
-                    requiresUserAction: false
-                )
-            }
-            completedUnits += 1
-            reportProgress("Finishing up")
         } catch {
             for triggerIdentifier in createdTriggers {
                 try? await homeKitController.deleteTrigger(homeIdentifier: homeIdentifier, identifier: triggerIdentifier)
@@ -238,15 +214,27 @@ final class AutomationGenerationService {
             for actionSetIdentifier in createdActionSets {
                 try? await homeKitController.deleteActionSet(homeIdentifier: homeIdentifier, identifier: actionSetIdentifier)
             }
-
             try? await alarmRepository.updateValidationState(
                 for: alarm.id,
                 state: .outOfSync,
-                message: error.localizedDescription,
+                message: "Apple Home couldn't apply all the changes. Repair this alarm to try again.",
                 requiresUserAction: true
             )
             throw error
         }
+
+        // After committing the bindings, a status-write failure must never
+        // roll back a successfully armed alarm.
+        try await alarmRepository.updateValidationState(
+            for: alarm.id,
+            state: staleLeftovers > 0 ? .outOfSync : .valid,
+            message: staleLeftovers > 0
+                ? "Old automations may still run. Repair this alarm to remove them."
+                : "Home automation is synced.",
+            requiresUserAction: staleLeftovers > 0
+        )
+        completedUnits += 1
+        reportProgress("Finishing up")
     }
 
     func removeAutomations(for alarm: WakeAlarm, markDisabled: Bool = false) async throws {
@@ -254,42 +242,14 @@ final class AutomationGenerationService {
         let bindings = try fetchBindings(for: alarm.id, in: context)
         let homeIdentifier = alarm.homeIdentifier
 
-        var failedTriggerIdentifiers: Set<String> = []
-        var failedActionSetIdentifiers: Set<String> = []
-
-        if let homeIdentifier {
-            for triggerIdentifier in Set(bindings.compactMap(\.triggerIdentifier)) {
-                do {
-                    try await homeKitController.deleteTrigger(homeIdentifier: homeIdentifier, identifier: triggerIdentifier)
-                } catch {
-                    failedTriggerIdentifiers.insert(triggerIdentifier)
-                    DawnLoopLogger.homeKit.error("Failed to delete trigger \(triggerIdentifier): \(error.localizedDescription)")
-                }
+        if !bindings.isEmpty {
+            await homeKitController.ensureLoaded()
+            guard let homeIdentifier, homeKitController.authorizationStatus().contains(.authorized) else {
+                throw AutomationGenerationError.cleanupIncomplete
             }
-
-            for actionSetIdentifier in Set(bindings.compactMap(\.actionSetIdentifier)) {
-                do {
-                    try await homeKitController.deleteActionSet(homeIdentifier: homeIdentifier, identifier: actionSetIdentifier)
-                } catch {
-                    failedActionSetIdentifiers.insert(actionSetIdentifier)
-                    DawnLoopLogger.homeKit.error("Failed to delete action set \(actionSetIdentifier): \(error.localizedDescription)")
-                }
-            }
-        }
-
-        // Keep bindings whose HomeKit objects survived the delete attempt; they are the
-        // only record of those trigger identifiers, and wiping them would leave the
-        // automations firing forever with no way to clean them up later.
-        let removableBindings = bindings.filter { binding in
-            let triggerFailed = binding.triggerIdentifier.map(failedTriggerIdentifiers.contains) ?? false
-            let actionSetFailed = binding.actionSetIdentifier.map(failedActionSetIdentifiers.contains) ?? false
-            return !triggerFailed && !actionSetFailed
-        }
-        removableBindings.forEach(context.delete)
-        try context.save()
-
-        if !failedTriggerIdentifiers.isEmpty || !failedActionSetIdentifiers.isEmpty {
-            throw AutomationGenerationError.cleanupIncomplete
+            let remaining = await deleteBindings(bindings, homeIdentifier: homeIdentifier, in: context)
+            try context.save()
+            guard remaining == 0 else { throw AutomationGenerationError.cleanupIncomplete }
         }
 
         if markDisabled {
@@ -307,18 +267,36 @@ final class AutomationGenerationService {
         var triggersRemoved = 0
         var actionSetsRemoved = 0
 
+        let context = ModelContext(modelContainer)
+        let bindings = try context.fetch(FetchDescriptor<AutomationBinding>())
+        let bindingCount = bindings.count
+        let alarms = try context.fetch(FetchDescriptor<WakeAlarm>())
+        let homes = await homeKitController.homes()
+        let homeIDs = Set(homes.map(\.id))
+        let boundIDs = Set(bindings.map(\.alarmId))
+        let alarmIDs = Set(alarms.map(\.id))
+        let orphans = bindings.filter { !alarmIDs.contains($0.alarmId) }
+        guard homeKitController.authorizationStatus().contains(.authorized),
+              alarms.filter({ boundIDs.contains($0.id) }).allSatisfy({
+                  guard let id = $0.homeIdentifier else { return false }
+                  return homeIDs.contains(id)
+              }) else {
+            throw AutomationGenerationError.homeUnavailable
+        }
+
         for prefix in DawnLoopHomeKitNamespace.allPrefixes {
-            let cleanup = await homeKitController.removeObjects(prefixedBy: prefix)
+            let cleanup = try await homeKitController.removeObjects(prefixedBy: prefix)
             homesVisited = max(homesVisited, cleanup.homesVisited)
             triggersRemoved += cleanup.triggersRemoved
             actionSetsRemoved += cleanup.actionSetsRemoved
         }
 
-        let context = ModelContext(modelContainer)
-        let bindings = try context.fetch(FetchDescriptor<AutomationBinding>())
-        let alarms = await alarmRepository.fetchAllAlarms()
-
-        bindings.forEach(context.delete)
+        // Also remove bound objects renamed in Apple Home that no longer
+        // match either namespace. Preserve their IDs if any removal fails.
+        for alarm in alarms where boundIDs.contains(alarm.id) {
+            try await removeAutomations(for: alarm)
+        }
+        orphans.forEach(context.delete)
         try context.save()
 
         for alarm in alarms {
@@ -343,7 +321,7 @@ final class AutomationGenerationService {
             homesVisited: homesVisited,
             triggersRemoved: triggersRemoved,
             actionSetsRemoved: actionSetsRemoved,
-            bindingsCleared: bindings.count
+            bindingsCleared: bindingCount
         )
     }
 
@@ -354,12 +332,6 @@ final class AutomationGenerationService {
         now: Date = Date()
     ) -> [ExpectedAutomationBinding] {
         let schedule = schedule ?? .never
-        let capabilities = accessories.map(\.capability)
-        let degradedPlan = WakeAlarmStepPlanner.planSteps(
-            for: alarm,
-            capabilities: capabilities,
-            stepCount: alarm.stepCount
-        )
 
         // One binding (and HomeKit trigger) per step. Repeating schedules carry the full
         // weekday set on each trigger's recurrence instead of duplicating triggers per day.
@@ -375,16 +347,11 @@ final class AutomationGenerationService {
         }
 
         let planned = WakeAlarmStepPlanner.planSteps(
-            wakeTime: resolvedWakeDate,
-            durationMinutes: alarm.durationMinutes,
-            curve: alarm.gradientCurve,
-            startBrightness: alarm.startBrightness,
-            targetBrightness: alarm.targetBrightness,
-            targetColorTemperature: alarm.targetColorTemperature,
-            targetHue: alarm.targetHue,
-            targetSaturation: alarm.targetSaturation,
-            stepCount: alarm.stepCount
-        )
+            for: alarm,
+            capabilities: accessories.map(\.capability),
+            stepCount: alarm.stepCount,
+            wakeTime: resolvedWakeDate
+        ).steps
 
         let calendar = Calendar.current
         let roundedWakeDate = resolvedWakeDate.roundedToMinute()
@@ -422,8 +389,8 @@ final class AutomationGenerationService {
                         scheduledTime: roundedStepDate,
                         relativeOffsetMinutes: relativeOffsetMinutes
                     ),
-                    step: degradedPlan.steps[stepNumber],
-                    actionRequests: []
+                    step: step,
+                    actionRequests: actionRequests(for: step, accessories: accessories)
                 )
             )
         }
@@ -463,28 +430,6 @@ final class AutomationGenerationService {
 
         return schedule.weekdayNumbers.map { weekday in
             (weekday - 1 - dayShift + 14) % 7 + 1
-        }
-    }
-
-    private func scenePlans(
-        for alarm: WakeAlarm,
-        accessories: [AccessorySnapshot]
-    ) -> [StepScenePlan] {
-        let capabilities = accessories.map(\.capability)
-        let degradedPlan = WakeAlarmStepPlanner.planSteps(
-            for: alarm,
-            capabilities: capabilities,
-            stepCount: alarm.stepCount
-        )
-
-        return degradedPlan.steps.enumerated().map { stepNumber, step in
-            StepScenePlan(
-                stepNumber: stepNumber,
-                actionRequests: actionRequests(
-                    for: step,
-                    accessories: accessories
-                )
-            )
         }
     }
 
@@ -548,26 +493,22 @@ final class AutomationGenerationService {
 
     /// Deletes stale bindings and their HomeKit objects. Returns the number of
     /// bindings kept because their HomeKit objects could not be removed.
-    @discardableResult
     private func deleteBindings(
         _ bindings: [AutomationBinding],
         homeIdentifier: String,
-        activeStepNumbers: Set<Int>,
+        keeping active: [AutomationBinding] = [],
         in context: ModelContext
-    ) async throws -> Int {
+    ) async -> Int {
         var failedTriggerIdentifiers: Set<String> = []
         var failedActionSetIdentifiers: Set<String> = []
 
-        let actionSetIdentifiers = Set<String>(
-            bindings.compactMap { binding in
-                guard !activeStepNumbers.contains(binding.stepNumber) else {
-                    return nil
-                }
-                return binding.actionSetIdentifier
-            }
-        )
+        // Duplicate and legacy weekday rows can share a live trigger or scene.
+        let actionSetIdentifiers = Set(bindings.compactMap(\.actionSetIdentifier))
+            .subtracting(active.compactMap(\.actionSetIdentifier))
+        let triggerIdentifiers = Set(bindings.compactMap(\.triggerIdentifier))
+            .subtracting(active.compactMap(\.triggerIdentifier))
 
-        for triggerIdentifier in Set(bindings.compactMap(\.triggerIdentifier)) {
+        for triggerIdentifier in triggerIdentifiers {
             do {
                 try await homeKitController.deleteTrigger(homeIdentifier: homeIdentifier, identifier: triggerIdentifier)
             } catch {
@@ -686,7 +627,7 @@ enum AutomationGenerationError: LocalizedError {
         case .noUpcomingRun:
             return "DawnLoop could not calculate the next run time."
         case .cleanupIncomplete:
-            return "Some HomeKit automations could not be removed. They will be retried on the next sync, or you can use Nuke HomeKit."
+            return "Some lights may still turn on. Check Apple Home access, then retry cleanup."
         }
     }
 }

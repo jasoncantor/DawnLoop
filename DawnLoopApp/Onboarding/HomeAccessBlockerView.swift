@@ -57,6 +57,9 @@ struct HomeAccessBlockerView: View {
                 .font(Theme.Typography.callout)
                 .foregroundStyle(Theme.Colors.textSecondary)
                 .disabled(environment.homeAccessState.isLoading)
+                Button("Back to Alarms") {
+                    environment.onboardingState.exitHomeAccessFlow()
+                }
             }
             .padding(.horizontal, Theme.Spacing.large)
             .padding(.bottom, Theme.Spacing.xxLarge)

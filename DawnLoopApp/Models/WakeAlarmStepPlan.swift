@@ -180,11 +180,11 @@ struct WakeAlarmStepPlanner {
     }
 
     /// Plan steps specifically for an alarm model
-    static func planSteps(for alarm: WakeAlarm, stepCount: Int = defaultStepCount) -> [WakeAlarmStep] {
-        let wakeTime = alarm.wakeTimeDate()
-
+    static func planSteps(
+        for alarm: WakeAlarm, stepCount: Int = defaultStepCount, wakeTime: Date? = nil
+    ) -> [WakeAlarmStep] {
         return planSteps(
-            wakeTime: wakeTime,
+            wakeTime: wakeTime ?? alarm.wakeTimeDate(),
             durationMinutes: alarm.durationMinutes,
             curve: alarm.gradientCurve,
             startBrightness: alarm.startBrightness,
@@ -201,9 +201,10 @@ struct WakeAlarmStepPlanner {
     static func planSteps(
         for alarm: WakeAlarm,
         capabilities: [AccessoryCapability],
-        stepCount: Int = defaultStepCount
+        stepCount: Int = defaultStepCount,
+        wakeTime: Date? = nil
     ) -> CapabilityAwarePlan {
-        let fullPlan = planSteps(for: alarm, stepCount: stepCount)
+        let fullPlan = planSteps(for: alarm, stepCount: stepCount, wakeTime: wakeTime)
 
         // Determine which accessories can use which features
         let canUseColorTemp = capabilities.contains { $0.supportsColorTemperature }

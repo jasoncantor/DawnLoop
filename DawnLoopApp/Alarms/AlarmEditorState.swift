@@ -194,7 +194,7 @@ final class AlarmEditorState {
     }
 
     var stepDensityDescription: String {
-        let minutesPerStep = Double(durationMinutes) / Double(max(stepCount, 1))
+        let minutesPerStep = Double(durationMinutes) / Double(max(stepCount - 1, 1))
         if minutesPerStep <= 1.05 {
             return "About 1 step per minute"
         }
@@ -370,6 +370,7 @@ final class AlarmEditorState {
         case \.selectedAccessoryIds:
             if validation.accessoryError != nil || validation.invalidatedAccessoryError != nil {
                 validation.accessoryError = nil
+                invalidatedAccessoryIds.removeAll()
                 validation.invalidatedAccessoryError = nil
             }
         case \.startBrightness, \.targetBrightness:
@@ -451,12 +452,10 @@ final class AlarmEditorState {
         let availableIds = Set(availableAccessories.map { $0.homeKitIdentifier })
         let storedIds = alarm.selectedAccessoryIdentifiers
 
-        // Find accessories that are selected but no longer available
-        self.invalidatedAccessoryIds = Set(storedIds).subtracting(availableIds)
-
         // Only pre-select accessories that are still valid
         let validSelectedIds = Set(storedIds).intersection(availableIds)
         self.selectedAccessoryIds = validSelectedIds
+        self.invalidatedAccessoryIds = Set(storedIds).subtracting(availableIds)
 
         // Older alarms may have a color mode without committed values
         applyColorModeDefaults()

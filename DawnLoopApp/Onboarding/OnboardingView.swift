@@ -40,14 +40,13 @@ struct OnboardingView: View {
                     action: advanceToNextScreen
                 )
                 
-                if environment.onboardingState.currentScreen != .welcome {
-                    Button("Back") {
-                        goToPreviousScreen()
-                    }
+                Button("Back", action: goToPreviousScreen)
                     .font(Theme.Typography.callout)
                     .foregroundStyle(Theme.Colors.textSecondary)
-                }
+                    .opacity(environment.onboardingState.currentScreen == .welcome ? 0 : 1)
+                    .disabled(environment.onboardingState.currentScreen == .welcome)
             }
+            .frame(maxWidth: 550)
             .padding(.horizontal, Theme.Spacing.large)
             .padding(.bottom, Theme.Spacing.xxLarge)
             .padding(.top, Theme.Spacing.large)
@@ -90,52 +89,58 @@ struct OnboardingView: View {
 
 struct OnboardingScreenView: View {
     let screen: OnboardingScreen
-    
+
     var body: some View {
-        VStack(spacing: Theme.Spacing.xxxLarge) {
-            Spacer()
-
-            // Sunrise hero: soft sun glow with a warm gradient disc
-            ZStack {
-                Circle()
-                    .fill(Theme.Gradients.sunGlow)
-                    .frame(width: 280, height: 280)
-
-                Circle()
-                    .fill(Theme.Gradients.warmGlow)
-                    .frame(width: 120, height: 120)
-                    .shadow(
-                        color: Theme.Colors.sunriseOrange.opacity(0.45),
-                        radius: 24,
-                        x: 0,
-                        y: 12
-                    )
-
-                Image(systemName: screen.iconName)
-                    .font(.system(size: 50, weight: .medium))
-                    .foregroundStyle(.white)
-            }
-            .frame(height: 280)
-
-            // Text content
-            VStack(spacing: Theme.Spacing.medium) {
-                Text(screen.title)
-                    .font(Theme.Typography.title1)
-                    .foregroundStyle(Theme.Colors.textPrimary)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 28) {
+                    DawnLandscape(sunPosition: 0.54, altitude: 0.58 - CGFloat(screen.rawValue) * 0.14)
+                        .frame(height: min(360, max(160, geometry.size.height * 0.53)))
+                        .clipShape(RoundedRectangle(cornerRadius: 32))
+                        .overlay(alignment: .bottomLeading) {
+                            Image(systemName: screen.iconName)
+                                .font(.title)
+                                .foregroundStyle(.white)
+                                .padding(22)
+                        }
+                    VStack(spacing: 14) {
+                        Text(screen.title)
+                            .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                        Text(screen.description)
+                            .font(Theme.Typography.body)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(4)
+                    }
                     .multilineTextAlignment(.center)
-                
-                Text(screen.description)
-                    .font(Theme.Typography.body)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(22)
+                .frame(maxWidth: 600, minHeight: geometry.size.height)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, Theme.Spacing.xLarge)
-            
-            Spacer()
-            Spacer()
+            .scrollBounceBehavior(.basedOnSize)
         }
+    }
+}
+
+struct SetupHeader: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            DawnLandscape()
+                .frame(height: 104)
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .padding(.bottom, 8)
+            Text(title)
+                .font(Theme.Typography.title1)
+                .accessibilityAddTraits(.isHeader)
+            Text(detail)
+                .font(Theme.Typography.callout)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -173,7 +178,7 @@ struct PrimaryButton: View {
                 .font(Theme.Typography.headline)
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 56)
+                .frame(minHeight: 56)
                 .background(Theme.Gradients.primaryButton)
                 .clipShape(Capsule())
                 .shadow(

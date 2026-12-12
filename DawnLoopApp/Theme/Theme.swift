@@ -53,7 +53,11 @@ enum Theme {
         static let textTertiary = Color(uiColor: .tertiaryLabel)
         
         /// Primary accent color (dawn purple)
-        static let primary = dawnPurple
+        static let primary = Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.79, green: 0.73, blue: 1, alpha: 1)
+                : UIColor(red: 0.32, green: 0.23, blue: 0.58, alpha: 1)
+        })
         
         /// Warning/error color (sunrise orange)
         static let warning = sunriseOrange
@@ -100,8 +104,8 @@ enum Theme {
         /// Primary button gradient
         static let primaryButton = LinearGradient(
             colors: [
-                Colors.dawnPurple,
-                Colors.sunriseOrange
+                Color(red: 0.23, green: 0.17, blue: 0.42),
+                Colors.dawnPurple
             ],
             startPoint: .leading,
             endPoint: .trailing
@@ -110,9 +114,9 @@ enum Theme {
         /// App background wash that stays quiet behind cards and forms
         static let appBackground = LinearGradient(
             colors: [
-                Colors.skyEnd.opacity(0.20),
-                Colors.background,
-                Colors.dawnPink.opacity(0.14)
+                Colors.dawnPink.opacity(0.13),
+                Colors.dawnPurple.opacity(0.06),
+                Colors.dawnPurple.opacity(0.09)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -147,18 +151,18 @@ enum Theme {
     
     enum Typography {
         static let largeTitle = Font.system(size: 34, weight: .bold, design: .rounded)
-        static let title1 = Font.system(size: 28, weight: .bold, design: .rounded)
-        static let title2 = Font.system(size: 22, weight: .bold, design: .rounded)
-        static let title3 = Font.system(size: 20, weight: .semibold, design: .rounded)
-        static let headline = Font.system(size: 17, weight: .semibold, design: .rounded)
-        static let body = Font.system(size: 17, weight: .regular, design: .rounded)
-        static let bodyBold = Font.system(size: 17, weight: .semibold, design: .rounded)
-        static let callout = Font.system(size: 16, weight: .regular, design: .rounded)
-        static let subheadline = Font.system(size: 15, weight: .regular, design: .rounded)
-        static let footnote = Font.system(size: 13, weight: .regular, design: .rounded)
+        static let title1 = Font.system(.title, design: .rounded, weight: .bold)
+        static let title2 = Font.system(.title2, design: .rounded, weight: .bold)
+        static let title3 = Font.system(.title3, design: .rounded, weight: .semibold)
+        static let headline = Font.system(.headline, design: .rounded)
+        static let body = Font.system(.body, design: .rounded)
+        static let bodyBold = Font.system(.body, design: .rounded, weight: .semibold)
+        static let callout = Font.system(.callout, design: .rounded)
+        static let subheadline = Font.system(.subheadline, design: .rounded)
+        static let footnote = Font.system(.footnote, design: .rounded)
         static let caption1 = Font.system(size: 12, weight: .regular, design: .rounded)
         static let caption2 = Font.system(size: 11, weight: .regular, design: .rounded)
-        static let caption = Font.system(size: 12, weight: .regular, design: .rounded)
+        static let caption = Font.system(.caption, design: .rounded)
     }
     
     // MARK: - Spacing
@@ -182,5 +186,78 @@ enum Theme {
         static let large: CGFloat = 16
         static let xLarge: CGFloat = 24
         static let circle: CGFloat = 9999
+    }
+}
+
+/// Scales from the full welcome illustration to a compact alarm header.
+struct DawnBanner: View {
+    var body: some View {
+        DawnLandscape()
+            .overlay(LinearGradient(
+                stops: [
+                    .init(color: Color(red: 0.12, green: 0.09, blue: 0.25).opacity(0.94), location: 0),
+                    .init(color: .black.opacity(0.47), location: 0.56),
+                    .init(color: .clear, location: 0.85)
+                ],
+                startPoint: .leading, endPoint: .trailing
+            ))
+            .accessibilityHidden(true)
+    }
+}
+
+struct DawnLandscape: View {
+    var sunPosition: CGFloat = 0.78
+    var altitude: CGFloat = 0.48
+
+    var body: some View {
+        Canvas { context, size in
+            let width = size.width
+            let height = size.height
+            let bounds = CGRect(origin: .zero, size: size)
+            let night = Color(red: 0.16, green: 0.12, blue: 0.30)
+            let rose = Color(red: 0.95, green: 0.53, blue: 0.49)
+            let sky = Gradient(colors: [night, Theme.Colors.dawnPurple, rose, Theme.Colors.morningGold])
+            context.fill(Path(bounds), with: .linearGradient(
+                sky, startPoint: .zero, endPoint: CGPoint(x: width * 0.22, y: height * 0.74)
+            ))
+
+            for index in 1...25 {
+                let x = width * CGFloat((index * 37) % 101) / 101
+                let y = height * CGFloat((index * 17) % 32) / 100
+                let diameter: CGFloat = index.isMultiple(of: 4) ? 2.4 : 1.2
+                context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: diameter, height: diameter)),
+                             with: .color(.white.opacity(0.65)))
+            }
+
+            let center = CGPoint(x: width * sunPosition, y: height * altitude)
+            let radius = min(width * 0.13, height * 0.23)
+            let sunlight = Color(red: 1, green: 0.91, blue: 0.68)
+            context.fill(Path(bounds), with: .radialGradient(
+                Gradient(colors: [sunlight, .orange.opacity(0.35), .clear]),
+                center: center, startRadius: radius * 0.9, endRadius: radius * 3.4
+            ))
+            for scale: CGFloat in [1.65, 1.32, 1] {
+                let r = radius * scale
+                let disc = CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)
+                context.fill(Path(ellipseIn: disc), with: .color(sunlight.opacity(scale == 1 ? 1 : 0.15)))
+            }
+
+            func ridge(_ start: CGFloat, _ valley: CGFloat, _ end: CGFloat, color: Color) {
+                var path = Path()
+                path.move(to: CGPoint(x: 0, y: height * start))
+                path.addCurve(to: CGPoint(x: width, y: height * end),
+                              control1: CGPoint(x: width * 0.36, y: height * (start - 0.22)),
+                              control2: CGPoint(x: width * 0.56, y: height * valley))
+                path.addLine(to: CGPoint(x: width, y: height))
+                path.addLine(to: CGPoint(x: 0, y: height))
+                path.closeSubpath()
+                context.fill(path, with: .color(color))
+            }
+            ridge(0.62, 0.92, 0.48, color: Color(red: 0.64, green: 0.36, blue: 0.55))
+            ridge(0.78, 0.48, 0.85, color: Color(red: 0.39, green: 0.26, blue: 0.50))
+            ridge(0.99, 0.99, 0.64, color: Color(red: 0.24, green: 0.18, blue: 0.39))
+            ridge(0.79, 1.05, 0.91, color: night)
+        }
+        .accessibilityHidden(true)
     }
 }
