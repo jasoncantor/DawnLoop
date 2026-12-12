@@ -475,7 +475,11 @@ final class AlarmListStore {
         do {
             let summary = try await environment.automationGenerationService.resetDawnLoopArtifacts()
             await refresh()
-            alertMessage = "Removed \(summary.triggersRemoved) triggers and \(summary.actionSetsRemoved) scenes across \(summary.homesVisited) homes. Cleared \(summary.bindingsCleared) local bindings."
+            var message = "Removed \(summary.triggersRemoved) triggers and \(summary.actionSetsRemoved) scenes across \(summary.homesVisited) homes. Cleared \(summary.bindingsCleared) local bindings."
+            if summary.bindingsRetained > 0 {
+                message += " Alarms in unavailable homes may still run. Restore access and retry the reset."
+            }
+            alertMessage = message
         } catch {
             alertMessage = "Some automations may still run. Check access to all your homes and retry."
             await refresh()

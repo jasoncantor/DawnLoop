@@ -172,6 +172,49 @@ final class AutomationServicesTests: XCTestCase {
         XCTAssertEqual(calendar.component(.hour, from: sunrise), 4)
     }
 
+    func testResetCleansReachableHomeAndKeepsMissingHomeForRetry() async throws {
+        let homeID = "test-home-uuid-001"
+        let homes = await controller.homes()
+        let other = HomeSnapshot(
+            id: "other-home", name: "Other", roomCount: 1, accessoryCount: 1, homeHubState: .connected
+        )
+        controller.setHomes(homes + [other])
+        controller.setAccessories([
+            AccessorySnapshot(
+                id: "lamp", homeIdentifier: other.id, name: "Lamp", roomName: "Bedroom",
+                capability: .brightnessOnly, isReachable: true
+            )
+        ], for: other.id)
+        let reachable = WakeAlarm(
+            name: "Home", wakeTimeSeconds: 7 * 3600,
+            selectedAccessoryIdentifiers: ["test-accessory-living-room-001"], homeIdentifier: homeID
+        )
+        let missing = WakeAlarm(
+            name: "Away", wakeTimeSeconds: 8 * 3600,
+            selectedAccessoryIdentifiers: ["lamp"], homeIdentifier: other.id
+        )
+        for alarm in [reachable, missing] {
+            try await repository.saveAlarm(alarm, schedule: .everyDay)
+            try await generationService.syncAlarm(alarm, schedule: .everyDay)
+        }
+        controller.setHomes(homes)
+        let reset = try await generationService.resetDawnLoopArtifacts()
+        XCTAssertEqual(reset.bindingsCleared, reachable.stepCount)
+        XCTAssertEqual(reset.bindingsRetained, missing.stepCount)
+        XCTAssertTrue(controller.storedTriggers(for: homeID).isEmpty)
+        XCTAssertTrue(controller.storedActionSets(for: homeID).isEmpty)
+        XCTAssertEqual(controller.storedTriggers(for: other.id).count, missing.stepCount)
+        let remaining = try ModelContext(modelContainer).fetch(FetchDescriptor<AutomationBinding>())
+        XCTAssertEqual(remaining.count, missing.stepCount)
+        XCTAssertTrue(remaining.allSatisfy { $0.alarmId == missing.id })
+
+        controller.setHomes(homes + [other])
+        let retried = try await generationService.resetDawnLoopArtifacts()
+        XCTAssertEqual(retried.bindingsRetained, 0)
+        XCTAssertEqual(retried.bindingsCleared, missing.stepCount)
+        XCTAssertTrue(controller.storedTriggers(for: other.id).isEmpty)
+    }
+
     func testDisabledAlarmRetainsCleanupAfterHomeDisappears() async throws {
         let homes = await controller.homes()
         let alarm = WakeAlarm(

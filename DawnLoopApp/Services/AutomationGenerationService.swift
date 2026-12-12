@@ -18,6 +18,7 @@ struct DawnLoopHomeKitResetSummary: Sendable {
     let triggersRemoved: Int
     let actionSetsRemoved: Int
     let bindingsCleared: Int
+    let bindingsRetained: Int
 }
 
 private enum DawnLoopHomeKitNamespace {
@@ -276,13 +277,15 @@ final class AutomationGenerationService {
         let boundIDs = Set(bindings.map(\.alarmId))
         let alarmIDs = Set(alarms.map(\.id))
         let orphans = bindings.filter { !alarmIDs.contains($0.alarmId) }
-        guard homeKitController.authorizationStatus().contains(.authorized),
-              alarms.filter({ boundIDs.contains($0.id) }).allSatisfy({
-                  guard let id = $0.homeIdentifier else { return false }
-                  return homeIDs.contains(id)
-              }) else {
+        guard homeKitController.authorizationStatus().contains(.authorized), !homeIDs.isEmpty else {
             throw AutomationGenerationError.homeUnavailable
         }
+        let unavailableIDs = Set(alarms.compactMap { alarm -> UUID? in
+            guard boundIDs.contains(alarm.id) else { return nil }
+            guard let id = alarm.homeIdentifier, homeIDs.contains(id) else { return alarm.id }
+            return nil
+        })
+        let retainedCount = bindings.filter { unavailableIDs.contains($0.alarmId) }.count
 
         for prefix in DawnLoopHomeKitNamespace.allPrefixes {
             let cleanup = try await homeKitController.removeObjects(prefixedBy: prefix)
@@ -293,14 +296,21 @@ final class AutomationGenerationService {
 
         // Also remove bound objects renamed in Apple Home that no longer
         // match either namespace. Preserve their IDs if any removal fails.
-        for alarm in alarms where boundIDs.contains(alarm.id) {
+        for alarm in alarms where boundIDs.contains(alarm.id) && !unavailableIDs.contains(alarm.id) {
             try await removeAutomations(for: alarm)
         }
         orphans.forEach(context.delete)
         try context.save()
 
         for alarm in alarms {
-            if alarm.isEnabled {
+            if unavailableIDs.contains(alarm.id) {
+                try? await alarmRepository.updateValidationState(
+                    for: alarm.id,
+                    state: .homeUnavailable,
+                    message: "This home was unavailable during reset. Restore access and retry cleanup.",
+                    requiresUserAction: true
+                )
+            } else if alarm.isEnabled {
                 try? await alarmRepository.updateValidationState(
                     for: alarm.id,
                     state: .needsSync,
@@ -321,7 +331,8 @@ final class AutomationGenerationService {
             homesVisited: homesVisited,
             triggersRemoved: triggersRemoved,
             actionSetsRemoved: actionSetsRemoved,
-            bindingsCleared: bindingCount
+            bindingsCleared: bindingCount - retainedCount,
+            bindingsRetained: retainedCount
         )
     }
 
