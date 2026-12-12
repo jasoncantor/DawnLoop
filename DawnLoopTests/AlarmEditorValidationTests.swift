@@ -38,6 +38,40 @@ final class AlarmEditorValidationTests: XCTestCase {
 
     // MARK: - Repeat Schedule Selection
 
+    func testCustomRepeatNeedsADayUntilOnceIsChosen() {
+        editorState.alarmName = "Morning"
+        editorState.selectedAccessoryIds = ["light"]
+        editorState.setRepeatPreset(.custom)
+        XCTAssertNil(editorState.createAlarm())
+        editorState.toggleRepeatDay(.tuesday)
+        XCTAssertFalse(editorState.validation.hasErrors)
+        XCTAssertNotNil(editorState.createAlarm())
+        editorState.toggleRepeatDay(.tuesday)
+        XCTAssertNil(editorState.createAlarm())
+        editorState.setRepeatPreset(.once)
+        XCTAssertFalse(editorState.validation.hasErrors)
+        XCTAssertNotNil(editorState.createAlarm())
+    }
+
+    func testInstantAlarmUsesOnlyTargetBrightness() {
+        editorState.alarmName = "Morning"
+        editorState.selectedAccessoryIds = ["light"]
+        editorState.startBrightness = 80
+        editorState.targetBrightness = 50
+        XCTAssertNil(editorState.createAlarm())
+
+        editorState.stepCount = 1
+        XCTAssertFalse(editorState.validation.hasErrors)
+        XCTAssertNotNil(editorState.createAlarm())
+        editorState.regeneratePreview()
+        XCTAssertEqual(editorState.previewSteps.map(\.brightness), [50])
+        editorState.targetBrightness = 0
+        XCTAssertNil(editorState.createAlarm())
+        editorState.targetBrightness = 50
+        editorState.stepCount = 2
+        XCTAssertNil(editorState.createAlarm())
+    }
+
     func testRepeatPreset_CustomSelectionSticksWithoutChangingSchedule() {
         XCTAssertEqual(editorState.repeatPreset, .once)
         XCTAssertEqual(editorState.repeatSchedule, .never)
@@ -236,7 +270,8 @@ final class AlarmEditorValidationTests: XCTestCase {
         // Arrange - Multiple invalid fields
         editorState.alarmName = ""
         editorState.selectedAccessoryIds = []
-        editorState.durationMinutes = 0
+        // Keep multiple steps so the start/target relationship also applies.
+        editorState.durationMinutes = 121
         editorState.startBrightness = 60
         editorState.targetBrightness = 40
 
@@ -379,6 +414,9 @@ final class AlarmEditorValidationTests: XCTestCase {
 
         // Assert
         XCTAssertEqual(editorState.degradationExplanation, "Some lights will use brightness only.")
+        editorState.alarmName = "Mixed lights"
+        editorState.regeneratePreview()
+        XCTAssertEqual(editorState.previewDegradationExplanation, editorState.degradationExplanation)
     }
 
     func testDegradationExplanation_MixedTunableWhiteAndFullColor_FullColorMode_ReturnsExplanation() {

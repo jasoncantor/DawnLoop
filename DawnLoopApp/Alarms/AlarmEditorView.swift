@@ -176,9 +176,9 @@ struct AlarmEditorView: View {
                     LightRamp(steps: state.previewSteps)
                         .frame(height: 94)
                     HStack {
-                        if state.stepCount > 1 {
+                        if state.previewSteps.count > 1 {
                             if state.timeReference == .clock {
-                                Text("\(first.timestamp, style: .time) · \(first.brightness)%")
+                                Text("\(first.timestamp.roundedToMinute(), style: .time) · \(first.brightness)%")
                             } else {
                                 Text("\(state.durationMinutes) min early · \(first.brightness)%")
                             }
@@ -220,15 +220,17 @@ struct AlarmEditorView: View {
             if let error = state.validation.durationError {
                 ValidationErrorMessage(message: error)
             }
-            EditorSliderRow(
-                title: "Start Brightness",
-                valueText: "\(state.startBrightness)%",
-                value: .init(
-                    get: { Double(state.startBrightness) },
-                    set: { state.startBrightness = Int($0) }
-                ),
-                bounds: 0...100
-            )
+            if state.stepCount > 1 {
+                EditorSliderRow(
+                    title: "Start Brightness",
+                    valueText: "\(state.startBrightness)%",
+                    value: .init(
+                        get: { Double(state.startBrightness) },
+                        set: { state.startBrightness = Int($0) }
+                    ),
+                    bounds: 0...100
+                )
+            }
 
             EditorSliderRow(
                 title: "Target Brightness",
@@ -472,6 +474,9 @@ private struct WakeScheduleControls: View {
                 }
             }
             .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: state.repeatSchedule)
+            if let error = state.validation.repeatError {
+                ValidationErrorMessage(message: error)
+            }
         }
         .padding(.top, 12)
     }
@@ -554,6 +559,8 @@ private struct EditorCallout: View {
 
 private struct PreviewRefreshState: Equatable {
     let alarmName: String
+    let repeatPreset: AlarmRepeatPreset
+    let repeatSchedule: WeekdaySchedule
     let wakeTime: Date
     let timeReference: AlarmTimeReference
     let timeOffsetMinutes: Int
@@ -571,6 +578,8 @@ private struct PreviewRefreshState: Equatable {
     @MainActor
     init(state: AlarmEditorState) {
         alarmName = state.alarmName
+        repeatPreset = state.repeatPreset
+        repeatSchedule = state.repeatSchedule
         wakeTime = state.wakeTime
         timeReference = state.timeReference
         timeOffsetMinutes = state.timeOffsetMinutes

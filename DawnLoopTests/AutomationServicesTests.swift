@@ -78,6 +78,22 @@ final class AutomationServicesTests: XCTestCase {
             for: alarm, schedule: .never, accessories: [], now: now
         )
         XCTAssertEqual(planned.map(\.stepNumber), [2, 3])
+        let editor = AlarmEditorState()
+        alarm.selectedAccessoryIdentifiers = ["light"]
+        editor.load(alarm: alarm, availableAccessories: [
+            AccessoryViewModel(from: AccessoryReference(
+                homeKitIdentifier: "light", name: "Lamp", homeIdentifier: "home",
+                roomName: "Bedroom", capability: .brightnessOnly
+            ))
+        ])
+        editor.regeneratePreview(now: now)
+        XCTAssertEqual(editor.previewSteps.map(\.brightness), planned.map(\.step.brightness))
+        XCTAssertEqual(editor.previewSteps.map(\.timestamp), planned.compactMap(\.scheduledTime))
+        editor.regeneratePreview(now: now.addingTimeInterval(5 * 60))
+        XCTAssertEqual(editor.previewSteps.map(\.brightness), [alarm.targetBrightness])
+        editor.setRepeatPreset(.everyDay)
+        editor.regeneratePreview(now: now)
+        XCTAssertEqual(editor.previewSteps.count, 4)
         let context = ModelContext(modelContainer)
         for binding in planned {
             context.insert(AutomationBinding(

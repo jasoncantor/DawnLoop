@@ -196,6 +196,33 @@ struct WakeAlarmStepPlanner {
         )
     }
 
+    /// Preview and HomeKit both keep the original brightness curve when a one-time
+    /// clock alarm is saved mid-ramp. Past steps are omitted after minute rounding.
+    static func scheduledPlan(
+        for alarm: WakeAlarm,
+        capabilities: [AccessoryCapability],
+        schedule: WeekdaySchedule,
+        now: Date
+    ) -> CapabilityAwarePlan? {
+        let wakeTime: Date
+        if alarm.timeReference == .clock {
+            let record = WakeAlarmSchedule(alarmId: alarm.id, weekdaySchedule: schedule)
+            guard let date = record.nextOccurrence(after: now, wakeTimeSeconds: alarm.wakeTimeSeconds)
+            else { return nil }
+            wakeTime = date
+        } else {
+            wakeTime = alarm.wakeTimeDate(baseDate: now)
+        }
+
+        var plan = planSteps(
+            for: alarm, capabilities: capabilities, stepCount: alarm.stepCount, wakeTime: wakeTime
+        )
+        if alarm.timeReference == .clock && !schedule.isRepeating {
+            plan.steps.removeAll { $0.timestamp.roundedToMinute() <= now }
+        }
+        return plan
+    }
+
     /// Plan steps with capability-aware degradation
     /// Adapts the plan based on accessory capabilities (VAL-AUTO-002, VAL-AUTO-003, VAL-AUTO-004)
     static func planSteps(
@@ -326,7 +353,7 @@ enum PlanDegradation: Equatable, Sendable {
 
 /// A capability-aware step plan with degradation information
 struct CapabilityAwarePlan: Equatable, Sendable {
-    let steps: [WakeAlarmStep]
+    var steps: [WakeAlarmStep]
     let degradation: PlanDegradation
     let brightnessOnlyCount: Int
     let tunableWhiteCount: Int

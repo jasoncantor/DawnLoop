@@ -919,7 +919,7 @@ final class MockHomeKitController: HomeKitControllerProtocol {
     }
 }
 
-private extension Date {
+extension Date {
     /// Rounds to the nearest whole minute so trigger times stay as close as possible
     /// to the canonical step plan instead of always firing early.
     func roundedToMinute(calendar: Calendar = .current) -> Date {

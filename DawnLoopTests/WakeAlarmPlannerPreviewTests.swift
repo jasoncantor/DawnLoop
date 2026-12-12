@@ -37,6 +37,7 @@ final class WakeAlarmPlannerPreviewTests: XCTestCase {
     }
 
     private func setupValidEditorState() {
+        editorState.setRepeatPreset(.everyDay)
         editorState.alarmName = "Test Alarm"
         editorState.durationMinutes = 30
         editorState.startBrightness = 0
@@ -460,6 +461,6 @@ final class WakeAlarmPlannerPreviewTests: XCTestCase {
         XCTAssertEqual(lastStep?.colorTemperature, WakeAlarmStepPlanner.fallbackWarmColorTemperature,
                       "Tunable-white lights get a warm fallback, not nothing")
         XCTAssertEqual(editorState.previewDegradationExplanation,
-                      "Some lights will use warm light instead of color.")
+                      "Some lights will use warm light instead of full color.")
     }
 }

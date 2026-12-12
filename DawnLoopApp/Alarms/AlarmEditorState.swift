@@ -6,6 +6,7 @@ import SwiftData
 /// Tracks field-level validation errors to support VAL-ALARM-001
 struct AlarmEditorValidationState: Equatable, Sendable {
     var nameError: String?
+    var repeatError: String?
     var accessoryError: String?
     var brightnessError: String?
     var durationError: String?
@@ -14,6 +15,7 @@ struct AlarmEditorValidationState: Equatable, Sendable {
 
     var hasErrors: Bool {
         nameError != nil ||
+        repeatError != nil ||
         accessoryError != nil ||
         brightnessError != nil ||
         durationError != nil ||
@@ -31,6 +33,7 @@ struct AlarmEditorValidationState: Equatable, Sendable {
     var allErrors: [String] {
         var errors: [String] = []
         if let error = nameError { errors.append(error) }
+        if let error = repeatError { errors.append(error) }
         if let error = accessoryError { errors.append(error) }
         if let error = brightnessError { errors.append(error) }
         if let error = durationError { errors.append(error) }
@@ -143,9 +146,18 @@ final class AlarmEditorState {
         didSet { clearValidationError(for: \.selectedAccessoryIds) }
     }
 
-    var repeatPreset: AlarmRepeatPreset = .once
+    var repeatPreset: AlarmRepeatPreset = .once {
+        didSet { validation.repeatError = repeatError }
+    }
 
-    var repeatSchedule: WeekdaySchedule = .never
+    var repeatSchedule: WeekdaySchedule = .never {
+        didSet { validation.repeatError = repeatError }
+    }
+
+    private var repeatError: String? {
+        repeatPreset == .custom && !repeatSchedule.isRepeating
+            ? "Choose at least one repeat day or select Once." : nil
+    }
 
     var isEnabled: Bool = true
 
@@ -268,6 +280,7 @@ final class AlarmEditorState {
 
     private func makeValidationState() -> AlarmEditorValidationState {
         var newValidation = AlarmEditorValidationState()
+        newValidation.repeatError = repeatError
 
         // Validate name
         if alarmName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -294,7 +307,9 @@ final class AlarmEditorState {
             newValidation.brightnessError = "Start brightness must be between 0 and 100"
         } else if targetBrightness < 0 || targetBrightness > 100 {
             newValidation.brightnessError = "Target brightness must be between 0 and 100"
-        } else if startBrightness >= targetBrightness {
+        } else if stepCount == 1 && targetBrightness == 0 {
+            newValidation.brightnessError = "Target brightness must be at least 1%"
+        } else if stepCount > 1 && startBrightness >= targetBrightness {
             newValidation.brightnessError = "Target brightness must be higher than start brightness"
         }
 
@@ -369,7 +384,7 @@ final class AlarmEditorState {
                 invalidatedAccessoryIds.removeAll()
                 validation.invalidatedAccessoryError = nil
             }
-        case \.startBrightness, \.targetBrightness:
+        case \.startBrightness, \.targetBrightness, \.stepCount:
             if validation.brightnessError != nil {
                 validation.brightnessError = nil
             }
@@ -377,8 +392,6 @@ final class AlarmEditorState {
             if validation.durationError != nil {
                 validation.durationError = nil
             }
-        case \.stepCount:
-            break
         case \.colorMode, \.targetColorTemperature, \.targetHue, \.targetSaturation:
             if validation.colorError != nil {
                 validation.colorError = nil
@@ -577,7 +590,8 @@ final class AlarmEditorState {
 
     /// Degradation explanation from the preview plan
     var previewDegradationExplanation: String? {
-        currentPreview?.degradation.explanation
+        guard let currentPreview else { return nil }
+        return degradationExplanation ?? currentPreview.degradation.explanation
     }
 
     /// Whether the preview shows mixed capability behavior
@@ -589,7 +603,7 @@ final class AlarmEditorState {
 
     /// Regenerates the preview plan based on current editor inputs
     /// Only generates from valid state - invalid states clear the preview (VAL-ALARM-004)
-    func regeneratePreview() {
+    func regeneratePreview(now: Date = Date()) {
         // Only generate preview from valid state
         guard canGeneratePreview else {
             currentPreview = nil
@@ -630,10 +644,11 @@ final class AlarmEditorState {
         )
 
         // Generate capability-aware plan
-        currentPreview = WakeAlarmStepPlanner.planSteps(
+        currentPreview = WakeAlarmStepPlanner.scheduledPlan(
             for: tempAlarm,
             capabilities: capabilities,
-            stepCount: stepCount
+            schedule: repeatSchedule,
+            now: now
         )
     }
 
