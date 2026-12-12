@@ -231,7 +231,7 @@ struct AccessoryRow: View {
     
     private func iconForCapability(_ capability: AccessoryCapability) -> String {
         switch capability {
-        case .fullColor:
+        case .rgbOnly, .fullColor:
             return "lightbulb.fill"
         case .tunableWhite:
             return "lightbulb.2.fill"

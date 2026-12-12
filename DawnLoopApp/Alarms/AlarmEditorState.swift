@@ -234,11 +234,7 @@ final class AlarmEditorState {
     }
 
     var hasMixedCapabilities: Bool {
-        let caps = selectedCapabilities
-        let hasBrightnessOnly = caps.contains { $0 == .brightnessOnly }
-        let hasTunableWhite = caps.contains { $0 == .tunableWhite }
-        let hasFullColor = caps.contains { $0 == .fullColor }
-        return (hasBrightnessOnly ? 1 : 0) + (hasTunableWhite ? 1 : 0) + (hasFullColor ? 1 : 0) > 1
+        Set(selectedCapabilities).count > 1
     }
 
     var degradationExplanation: String? {
@@ -252,7 +248,7 @@ final class AlarmEditorState {
         case .brightnessOnly:
             return nil
         case .colorTemperature:
-            if hasBrightnessOnly {
+            if caps.contains(where: { !$0.supportsColorTemperature }) {
                 return "Some lights will use brightness only."
             }
             return nil

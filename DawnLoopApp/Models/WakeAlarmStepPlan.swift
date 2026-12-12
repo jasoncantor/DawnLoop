@@ -260,7 +260,7 @@ struct WakeAlarmStepPlanner {
             if allSupportFullColor {
                 adjustedSteps = fullPlan
                 degradation = .none
-            } else if canUseColorTemp {
+            } else if canUseColorTemp || capabilities.contains(where: { $0.supportsHueSaturation }) {
                 // Keep hue/saturation for lights that can show color and add a warm
                 // fallback so tunable-white lights really do get "warm light instead
                 // of color" - per-accessory capability gating picks the right writes.
@@ -268,7 +268,7 @@ struct WakeAlarmStepPlanner {
                     WakeAlarmStep(
                         timestamp: step.timestamp,
                         brightness: step.brightness,
-                        colorTemperature: step.colorTemperature ?? fallbackWarmColorTemperature,
+                        colorTemperature: canUseColorTemp ? (step.colorTemperature ?? fallbackWarmColorTemperature) : nil,
                         hue: step.hue,
                         saturation: step.saturation
                     )
@@ -294,7 +294,7 @@ struct WakeAlarmStepPlanner {
             degradation: degradation,
             brightnessOnlyCount: capabilities.filter { $0 == .brightnessOnly }.count,
             tunableWhiteCount: capabilities.filter { $0 == .tunableWhite }.count,
-            fullColorCount: capabilities.filter { $0 == .fullColor }.count
+            fullColorCount: capabilities.filter { $0.supportsHueSaturation }.count
         )
     }
 }

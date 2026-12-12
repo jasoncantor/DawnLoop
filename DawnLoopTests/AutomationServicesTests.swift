@@ -69,6 +69,35 @@ final class AutomationServicesTests: XCTestCase {
         XCTAssertFalse(controller.storedTriggers(for: "test-home-uuid-001").isEmpty)
     }
 
+    func testWarmLightSkipsOnlyTemperatureOnRGBLights() async throws {
+        let homeID = "test-home-uuid-001"
+        let rgb = AccessorySnapshot(
+            id: "rgb", homeIdentifier: homeID, name: "RGB", roomName: "Bedroom",
+            capability: .rgbOnly, isReachable: true
+        )
+        let lights = await controller.accessories(in: homeID)
+        let white = try XCTUnwrap(lights.first { $0.capability == .tunableWhite })
+        controller.setAccessories([rgb, white], for: homeID)
+        let alarm = WakeAlarm(
+            name: "Warm", wakeTimeSeconds: 7 * 3600, colorMode: .colorTemperature,
+            selectedAccessoryIdentifiers: [rgb.id, white.id], homeIdentifier: homeID
+        )
+        try await repository.saveAlarm(alarm, schedule: .everyDay)
+        try await generationService.syncAlarm(alarm, schedule: .everyDay)
+        let scenes = controller.storedActionSets(for: homeID)
+        XCTAssertEqual(scenes.count, alarm.stepCount)
+        for scene in scenes {
+            let rgbTypes = scene.requests.filter { $0.accessoryIdentifier == rgb.id }.map(\.characteristicType)
+            XCTAssertTrue(rgbTypes.contains(HMCharacteristicTypeBrightness))
+            XCTAssertFalse(rgbTypes.contains(HMCharacteristicTypeColorTemperature))
+            XCTAssertTrue(scene.requests.contains {
+                $0.accessoryIdentifier == white.id && $0.characteristicType == HMCharacteristicTypeColorTemperature
+            })
+        }
+        let validation = await repairService.validateAlarm(alarm, schedule: .everyDay)
+        XCTAssertEqual(validation.state, .valid)
+    }
+
     func testRepairDetectsChangesInsideExistingHomeKitObjects() async throws {
         let homeID = "test-home-uuid-001"
         let alarm = WakeAlarm(

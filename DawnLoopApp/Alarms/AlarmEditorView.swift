@@ -823,7 +823,7 @@ struct AccessorySelectionRow: View {
             return "lightbulb"
         case .tunableWhite:
             return "lightbulb.fill"
-        case .fullColor:
+        case .rgbOnly, .fullColor:
             return "lightbulb.2.fill"
         case .unsupported:
             return "lightbulb.slash"
